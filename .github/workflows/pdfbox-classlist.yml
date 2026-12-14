@@ -1,0 +1,93 @@
+name: PDFBox Classlist Archive
+
+# Each artifact records a JVM-neutral class list from its own tests; the
+# lists are unioned and dumped into one static archive with a stock JDK.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'pdfbox-experiment/**'
+      - '.github/workflows/pdfbox-classlist.yml'
+
+jobs:
+  classlist-tree:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+
+      - name: Check out pdfbox submodules
+        run: |
+          set -euo pipefail
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init --depth 1 \
+            pdfbox-experiment/pdfbox \
+            pdfbox-experiment/pdfbox-deps/pdfbox-jbig2 \
+            pdfbox-experiment/pdfbox-deps/apache-commons-io
+
+      - name: Set up stock JDK 25 (LTS)
+        uses: actions/setup-java@f2beeb24e141e01a676f977032f5a29d81c9e27e # v5.1.0
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Cache Maven dependencies
+        uses: actions/cache@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            ${{ runner.os }}-maven-
+
+      - name: Record pdfbox class lists
+        working-directory: pdfbox-experiment/pdfbox
+        run: |
+          set -euo pipefail
+          mvn -B -q install -DskipTests
+          mvn -B -q test -P classlist-merge -pl io,fontbox,pdfbox,tools
+          for m in io fontbox pdfbox tools; do test -s "$m/cache.classlist"; done
+
+      - name: Record JBIG2 class list
+        working-directory: pdfbox-experiment/pdfbox-deps/pdfbox-jbig2
+        run: |
+          set -euo pipefail
+          mvn -B -q test -P classlist-merge
+          mvn -B -q package -DskipTests
+          test -s cache.classlist
+
+      - name: Record Commons IO class list
+        working-directory: pdfbox-experiment/pdfbox-deps/apache-commons-io
+        run: |
+          set -euo pipefail
+          mvn -B -q test -P classlist-merge
+          mvn -B -q package -DskipTests
+          test -s cache.classlist
+
+      - name: Record commons-logging class list
+        working-directory: pdfbox-experiment/pdfbox-deps/commons-logging-workload
+        run: |
+          set -euo pipefail
+          mvn -B -q package
+          java -XX:DumpLoadedClassList=cache.classlist \
+            -jar target/commons-logging-workload-1.0-SNAPSHOT.jar
+          test -s cache.classlist
+
+      - name: Union class lists and dump archives
+        working-directory: pdfbox-experiment
+        run: |
+          set -euo pipefail
+          export JAVA_BIN="$JAVA_HOME/bin/java"
+          ./create-classlist-tree.sh
+          ./create-single-classlist.sh
+
+      - name: Upload class lists and archives
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: pdfbox-classlist
+          if-no-files-found: warn
+          path: |
+            pdfbox-experiment/pdfbox/*/cache.classlist
+            pdfbox-experiment/pdfbox-deps/*/cache.classlist
+            pdfbox-experiment/classlist-tree.*
+            pdfbox-experiment/single-classlist-*
