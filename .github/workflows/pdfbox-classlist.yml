@@ -4,6 +4,13 @@ name: PDFBox Classlist Archive
 # lists are unioned and dumped into one static archive with a stock JDK.
 on:
   workflow_dispatch:
+    inputs:
+      runs:
+        description: 'Timed runs per workload and configuration (paper: 30)'
+        required: false
+        default: '30'
+  push:
+    branches: [main]
   pull_request:
     paths:
       - 'pdfbox-experiment/**'
@@ -25,11 +32,15 @@ jobs:
             pdfbox-experiment/pdfbox-deps/pdfbox-jbig2 \
             pdfbox-experiment/pdfbox-deps/apache-commons-io
 
-      - name: Set up stock JDK 25 (LTS)
+      # JDK 21 is only used to check that the names-only list is portable;
+      # the last version listed (25) becomes the default java.
+      - name: Set up stock JDKs 21 and 25 (LTS)
         uses: actions/setup-java@f2beeb24e141e01a676f977032f5a29d81c9e27e # v5.1.0
         with:
           distribution: temurin
-          java-version: '25'
+          java-version: |
+            21
+            25
 
       - name: Cache Maven dependencies
         uses: actions/cache@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1
@@ -80,6 +91,39 @@ jobs:
           ./create-classlist-tree.sh
           ./create-single-classlist.sh
 
+      # ── timed workload (names-only lists, paper methodology) ──────────────
+
+      - name: Run timed workload
+        working-directory: pdfbox-experiment
+        env:
+          RUNS: ${{ inputs.runs || '30' }}
+        run: |
+          set -euo pipefail
+          export JAVA_BIN="$JAVA_HOME/bin/java" JDK21_BIN="$JAVA_HOME_21_X64/bin/java"
+          ./names-only-experiment.sh 2>&1 | sed -u 's/\x1B\[[0-9;]*m//g' | tee names-only-run.log
+          {
+            echo "## Timed workload results (names-only class lists: no cache vs single vs tree)"
+            echo
+            echo "- runs per workload and configuration: $RUNS (single: pooled over the 7 other workloads' archives)"
+            echo "- tree archive: $(du -h names-only/classlist-tree-names.jsa | cut -f1)"
+            echo "- single archives total: $(du -ch names-only/single-classlist-*-names.jsa | tail -1 | cut -f1)"
+            echo
+            echo '```'
+            grep -v '\] round ' names-only-run.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Append LaTeX table rows to summary
+        working-directory: pdfbox-experiment
+        run: |
+          {
+            echo "## LaTeX table rows (single=AOTCache column, tree=classlist tree)"
+            echo
+            echo '```latex'
+            cat names-only/timing-table.tex
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload class lists and archives
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -91,3 +135,6 @@ jobs:
             pdfbox-experiment/pdfbox-deps/*/cache.classlist
             pdfbox-experiment/classlist-tree.*
             pdfbox-experiment/single-classlist-*
+            pdfbox-experiment/names-only-run.log
+            pdfbox-experiment/names-only/
+            !pdfbox-experiment/names-only/*.jsa
