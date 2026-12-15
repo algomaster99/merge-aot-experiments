@@ -1,0 +1,105 @@
+name: DaCapo Lucene Classlist Archive
+
+# DaCapo 23.11-MR2 luindex and lusearch (both on Lucene 9.7.0), stock JDK 25,
+# names-only class lists: no archive vs an archive from the *other*
+# benchmark's list (cross-workload) vs an archive from Lucene's own test
+# suites (tree). See dacapo-experiment/lucene-classlist-experiment.sh.
+on:
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: 'Timed runs per workload, size and configuration (paper: 30)'
+        required: false
+        default: '30'
+      sizes:
+        description: 'DaCapo sizes to time (space-separated: small default)'
+        required: false
+        default: 'small default'
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - 'dacapo-experiment/**'
+      - '.github/workflows/dacapo-lucene-classlist.yml'
+
+jobs:
+  lucene-classlist:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+
+      # Lucene 9.7.0's Gradle 7.6 needs JDK 17; everything that records,
+      # dumps or runs a class list uses JDK 25 (listed last: default java).
+      - name: Set up stock JDKs 17 and 25
+        uses: actions/setup-java@f2beeb24e141e01a676f977032f5a29d81c9e27e # v5.1.0
+        with:
+          distribution: temurin
+          java-version: |
+            17
+            25
+
+      - name: Cache Gradle (Lucene 9.7.0 build)
+        uses: actions/cache@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-lucene-9.7.0
+
+      - name: Cache DaCapo files
+        uses: actions/cache@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1
+        with:
+          path: dacapo-experiment/dacapo
+          key: dacapo-23.11-MR2-lucene-${{ hashFiles('dacapo-experiment/fetch-dacapo-subset.py') }}
+
+      - name: Fetch luindex/lusearch files from the DaCapo release
+        working-directory: dacapo-experiment
+        run: python3 -I fetch-dacapo-subset.py dacapo
+
+      - name: Record Lucene 9.7.0 test-suite class lists
+        working-directory: dacapo-experiment
+        run: |
+          set -euo pipefail
+          export GRADLE_JAVA_HOME="$JAVA_HOME_17_X64" TEST_JAVA="$JAVA_HOME_25_X64/bin/java"
+          ./record-lucene-classlists.sh 2>&1 | tee lucene-tests.log
+
+      - name: Record single lists, dump archives, measure correspondence and time
+        working-directory: dacapo-experiment
+        env:
+          RUNS: ${{ inputs.runs || '30' }}
+          SIZES: ${{ inputs.sizes || 'small default' }}
+        run: |
+          set -euo pipefail
+          export JAVA_BIN="$JAVA_HOME_25_X64/bin/java" DACAPO=dacapo
+          ./lucene-classlist-experiment.sh 2>&1 | sed -u 's/\x1B\[[0-9;]*m//g' | tee experiment-run.log
+          {
+            echo "## luindex / lusearch: no cache vs single (cross-workload) vs tree (Lucene tests)"
+            echo
+            echo "- runs per workload, size and configuration: $RUNS; sizes: $SIZES; $(nproc) CPUs"
+            echo "- Lucene test lists: $(tail -n 4 lucene-tests.log | tr '\n' ';')"
+            echo
+            echo '```'
+            grep -v '\] round ' experiment-run.log
+            echo '```'
+            echo
+            echo '```latex'
+            cat out/timing-table.tex
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload class lists and results
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: dacapo-lucene-classlist
+          if-no-files-found: warn
+          path: |
+            dacapo-experiment/lucene-classlists/*.classlist
+            dacapo-experiment/lucene-tests.log
+            dacapo-experiment/experiment-run.log
+            dacapo-experiment/out/*.classlist
+            dacapo-experiment/out/*.csv
+            dacapo-experiment/out/*.tex
+            dacapo-experiment/out/*.log
