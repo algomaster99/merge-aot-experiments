@@ -56,7 +56,11 @@ jobs:
 
       - name: Fetch luindex/lusearch files from the DaCapo release
         working-directory: dacapo-experiment
-        run: python3 -I fetch-dacapo-subset.py dacapo
+        # Falls back to downloading the whole 6.3 GB zip into /tmp when the
+        # CDN edge ignores range requests; the extracted subset is cached.
+        run: |
+          df -h /tmp | tail -n 1
+          python3 -I fetch-dacapo-subset.py dacapo
 
       - name: Record Lucene 9.7.0 test-suite class lists
         working-directory: dacapo-experiment

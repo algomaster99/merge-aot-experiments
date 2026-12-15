@@ -2,8 +2,11 @@
 """Extract only what luindex and lusearch need (small/default sizes) from the
 DaCapo 23.11-MR2 chopin release zip, using HTTP range requests.
 
-The full release is ~15 GB, mostly inputs for other benchmarks and the
-large sizes; this fetches ~115 MB.
+The full release is ~15 GB unpacked (6.3 GB zip), mostly inputs for other
+benchmarks and the large sizes; this fetches ~115 MB. Some Cloudflare edges
+answer range requests with the whole file (HTTP 200); then the zip is
+downloaded once into DACAPO_TMPDIR (default: the system temp dir), the
+subset is extracted, and the zip is deleted.
 
 usage: fetch-dacapo-subset.py DEST_DIR [--list]
 DEST_DIR receives jar/ and dat/ exactly as laid out in the release, plus
@@ -13,6 +16,8 @@ import io
 import os
 import shutil
 import sys
+import tempfile
+import time
 import urllib.request
 import zipfile
 
@@ -31,6 +36,11 @@ WANT = (
     "dat/lusearch/queries/",
 )
 CHUNK = 256 * 1024
+USER_AGENT = "dacapo-subset-fetch/1.0"   # the host rejects urllib's default with 403
+
+
+class RangeIgnored(Exception):
+    pass
 
 
 class HttpRangeFile(io.RawIOBase):
@@ -38,16 +48,18 @@ class HttpRangeFile(io.RawIOBase):
 
     def __init__(self, url):
         self.url, self.pos, self.buf, self.buf_at = url, 0, b"", 0
-        with self._get(0, 0) as r:
-            if r.status != 206:
-                sys.exit(f"{url}: server ignored the Range header (HTTP {r.status})")
-            self.size = int(r.headers["Content-Range"].rsplit("/", 1)[1])
+        for attempt in range(4):
+            with urllib.request.urlopen(self._req(0, 0), timeout=120) as r:
+                if r.status == 206:
+                    self.size = int(r.headers["Content-Range"].rsplit("/", 1)[1])
+                    return
+            print(f"range probe got HTTP {r.status}, retrying", file=sys.stderr)
+            time.sleep(2 ** attempt)
+        raise RangeIgnored(f"HTTP {r.status}")
 
-    def _get(self, start, end):
-        # The host rejects urllib's default User-Agent with 403.
-        req = urllib.request.Request(self.url, headers={
-            "Range": f"bytes={start}-{end}", "User-Agent": "dacapo-subset-fetch/1.0"})
-        return urllib.request.urlopen(req, timeout=120)
+    def _req(self, start, end):
+        return urllib.request.Request(self.url, headers={
+            "Range": f"bytes={start}-{end}", "User-Agent": USER_AGENT})
 
     def readable(self):
         return True
@@ -71,7 +83,10 @@ class HttpRangeFile(io.RawIOBase):
         lo = self.pos - self.buf_at
         if not (0 <= lo and lo + n <= len(self.buf)):
             want = max(n, CHUNK)
-            with self._get(self.pos, min(self.pos + want, self.size) - 1) as r:
+            req = self._req(self.pos, min(self.pos + want, self.size) - 1)
+            with urllib.request.urlopen(req, timeout=120) as r:
+                if r.status != 206:   # never read a full-file body here
+                    raise RangeIgnored(f"HTTP {r.status} at offset {self.pos}")
                 self.buf, self.buf_at = r.read(), self.pos
             lo = 0
         data = self.buf[lo:lo + n]
@@ -79,11 +94,41 @@ class HttpRangeFile(io.RawIOBase):
         return data
 
 
+def download_whole_zip():
+    tmp = tempfile.NamedTemporaryFile(dir=os.environ.get("DACAPO_TMPDIR"), suffix=".zip", delete=False)
+    req = urllib.request.Request(URL, headers={"User-Agent": USER_AGENT})
+    start, done, step = time.time(), 0, 1 << 30
+    with urllib.request.urlopen(req, timeout=120) as r, tmp:
+        total = int(r.headers.get("Content-Length", 0))
+        print(f"downloading the whole zip ({total / 1e9:.1f} GB) to {tmp.name}", file=sys.stderr)
+        while chunk := r.read(16 << 20):
+            tmp.write(chunk)
+            if (done + len(chunk)) // step > done // step:
+                print(f"  {(done + len(chunk)) / 1e9:.0f} GB", file=sys.stderr)
+            done += len(chunk)
+    if total and done != total:
+        os.remove(tmp.name)
+        sys.exit(f"download truncated: {done} of {total} bytes")
+    print(f"downloaded in {time.time() - start:.0f}s", file=sys.stderr)
+    return tmp.name
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
-    dest, list_only = sys.argv[1], "--list" in sys.argv[2:]
-    zf = zipfile.ZipFile(HttpRangeFile(URL))
+    try:
+        extract(zipfile.ZipFile(HttpRangeFile(URL)), sys.argv[1:])
+    except RangeIgnored as e:
+        print(f"server ignored the Range header ({e})", file=sys.stderr)
+        path = download_whole_zip()
+        try:
+            extract(zipfile.ZipFile(path), sys.argv[1:])
+        finally:
+            os.remove(path)
+
+
+def extract(zf, argv):
+    dest, list_only = argv[0], "--list" in argv[1:]
     members = [i for i in zf.infolist()
                if not i.is_dir() and (i.filename == HARNESS or (
                    i.filename.startswith(ROOT) and i.filename[len(ROOT):].startswith(WANT)))]
