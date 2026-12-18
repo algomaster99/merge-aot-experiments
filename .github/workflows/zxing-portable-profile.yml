@@ -56,9 +56,9 @@ jobs:
         run: |
           mkdir -p ~/.sdkman/candidates/java
           ln -s "$JAVA_HOME" ~/.sdkman/candidates/java/jdk-25+aot-portable
-          # PortableProfileNotifyFreqLog exists only in the lazy JDK (5c20549ea43 and later).
-          java -XX:+PrintFlagsFinal -version | grep -E ' PortableProfile(Output|NotifyFreqLog)? '
-          java -XX:+PrintFlagsFinal -version | grep -q ' PortableProfileNotifyFreqLog '
+          # The JDK must have the flags that record and read profiles.
+          java -XX:+PrintFlagsFinal -version | grep -E ' PortableProfile(Output)? '
+          test "$(java -XX:+PrintFlagsFinal -version | grep -cE ' PortableProfile(Output)? ')" -eq 2
 
       - name: Cache Maven dependencies
         uses: actions/cache@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1
