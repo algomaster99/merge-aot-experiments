@@ -33,9 +33,6 @@ JSA = lambda name: ["-XX:AOTMode=on", f"-XX:AOTCache={ROOT / 'profiles' / name}"
 CONFIGS = {"none": []}
 CONFIGS |= {c: JSA(a) for c, a in {"base-jsa": "base.jsa", "profile-jsa": "portable-profile.jsa"}.items()
             if (ROOT / "profiles" / a).exists()}
-# profile-jsa with the standard tier 2 -> 3 thresholds for trained methods instead of 250x them
-if "profile-jsa" in CONFIGS:
-    CONFIGS["profile-jsa-t2"] = [*CONFIGS["profile-jsa"], "-XX:+UnlockDiagnosticVMOptions", "-XX:Tier2ProfileDelayFactor=1"]
 # Leave-one-out profiles (plan step 1b), e.g. abl-no-traps
 CONFIGS |= {f"abl-{a.stem}": JSA(f"ablation/{a.name}") for a in sorted((ROOT / "profiles" / "ablation").glob("*.jsa"))}
 # ONLY: comma-separated config names or globs to run, e.g. ONLY='none,profile-jsa,abl-*'
