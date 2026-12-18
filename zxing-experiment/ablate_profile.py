@@ -56,6 +56,21 @@ VARIANTS["minimal+traps"] = compose("no-receivers", "no-branches", "no-types")
 VARIANTS["minimal+branches"] = compose("no-receivers", "no-traps", "no-types")
 VARIANTS["minimal+branches+traps"] = compose("no-receivers", "no-types")
 
+
+def fold_receivers(line):
+    """A virtual_call/type_check line without its receiver rows, their counts added to count=."""
+    words = line.split()
+    if words[0] in ("mdo", "parameters") or words[1] not in ("virtual_call", "type_check"):
+        return line
+    rows = [w for w in words[2:] if "=" in w and not FIELD.fullmatch(w.split("=", 1)[0])]
+    total = sum(int(w.rsplit("=", 1)[1]) for w in rows)
+    kept = [f"count={int(w[6:]) + total}" if w.startswith("count=") else w for w in words[2:] if w not in rows]
+    return line[:len(line) - len(line.lstrip())] + " ".join(words[:2] + kept)
+
+
+# no-receivers, but the sites keep their call totals: only the receiver classes go
+VARIANTS["no-receivers+count"] = fold_receivers
+
 full = FULL.read_text().splitlines()
 OUT.mkdir(exist_ok=True)
 for name, f in VARIANTS.items():

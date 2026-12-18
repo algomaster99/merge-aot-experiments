@@ -4,7 +4,8 @@ name: zxing portable profile
 # (zxing-experiment/merge_profiles.py), write the ablation variants
 # (ablate_profile.py), create a JSA with training data from the full profile
 # and from each variant, then time the workload in fresh JVMs with no archive
-# and with each JSA (time_zxing.py).
+# and with each JSA (time_zxing.py), and log where the JIT effort goes for a
+# few of them (diag_zxing.py).
 
 on:
   pull_request:
@@ -108,7 +109,7 @@ jobs:
               -cp zxing/javase/target/javase-3.5.2-jar-with-dependencies.jar | tee -a out/dump.log | grep "PortableProfile: training data"
           }
           dump profiles/merged-zxing.profile profiles/portable-profile.jsa
-          for v in no-receivers minimal minimal+traps minimal+branches minimal+branches+traps; do
+          for v in no-receivers no-receivers+count minimal minimal+traps minimal+branches minimal+branches+traps; do
             dump "profiles/ablation/$v.profile" "profiles/ablation/$v.jsa"
           done
           ls -l profiles/*.jsa profiles/ablation/*.jsa
@@ -118,12 +119,22 @@ jobs:
         env:
           SIZE: ${{ matrix.size }}
           ROUNDS: ${{ inputs.rounds || '30' }}
-          ONLY: none,profile-jsa,abl-no-receivers,abl-minimal*
+          ONLY: none,profile-jsa,abl-no-receivers*,abl-minimal*
         run: |
           set -o pipefail
           python3 -m pip install --quiet scipy  # Wilcoxon p-values
           python3 time_zxing.py | tee "out/timing-$SIZE.log"
           { echo "### zxing $SIZE, $ROUNDS rounds"; echo '```'; grep -E "^(speedup|paired) " "out/timing-$SIZE.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      # Compile time and methods per tier (-XX:+CITime) and uncommon traps, 3 runs per config
+      - name: Diagnose ${{ matrix.size }} (JIT time, compiles, traps)
+        working-directory: zxing-experiment
+        env:
+          SIZE: ${{ matrix.size }}
+        run: |
+          set -o pipefail
+          python3 diag_zxing.py none profile-jsa abl-no-receivers abl-no-receivers+count | tee "out/diag-$SIZE.log"
+          { echo "### zxing $SIZE diagnostics"; echo '```'; cat "out/diag-$SIZE.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
