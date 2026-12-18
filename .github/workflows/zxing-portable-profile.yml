@@ -1,12 +1,10 @@
 name: zxing portable profile
 
 # For each DaCapo zxing size: record zxing's own test-suite profile, merge it
-# (zxing-experiment/merge_profiles.py), write the ablation variants
-# (ablate_profile.py), create a JSA with training data from the full profile
-# and from each variant, and an AppCDS JSA from the class list of one small run
-# (base-jsa), then time the workload in fresh JVMs with no archive and with
-# each JSA (time_zxing.py), and log where the JIT effort goes for a few of
-# them (diag_zxing.py).
+# (zxing-experiment/merge_profiles.py), create a JSA with training data from
+# it and an AppCDS JSA from the class list of one small run (base-jsa), then
+# time the workload in fresh JVMs with no archive and with each JSA
+# (time_zxing.py), and log where the JIT effort goes (diag_zxing.py).
 
 on:
   pull_request:
@@ -97,30 +95,24 @@ jobs:
           md5sum -c --quiet dacapo-zxing.MD5
           test "$(find dat/zxing -type f | wc -l)" -eq "$(wc -l < dacapo-zxing.MD5)"
 
-      # Each dump must log the training data it read: a dump that cannot read the
+      # The profile dump must log the training data it read: a dump that cannot read the
       # profile still writes an archive, from the JDK's default class list.
-      - name: Create JSAs from the full profile, the ablation variants and the small class list
+      - name: Create JSAs from the profile and the small class list
         working-directory: zxing-experiment
         run: |
           set -o pipefail
           mkdir -p out
-          python3 ablate_profile.py
-          dump() {
-            java -Xshare:dump -XX:+AOTClassLinking -XX:PortableProfile="$1" -XX:SharedArchiveFile="$2" -Xlog:aot \
-              -cp zxing/javase/target/javase-3.5.2-jar-with-dependencies.jar | tee -a out/dump.log | grep "PortableProfile: training data"
-          }
-          dump profiles/merged-zxing.profile profiles/portable-profile.jsa
-          for v in no-receivers no-receivers+count minimal minimal+traps minimal+branches minimal+branches+traps; do
-            dump "profiles/ablation/$v.profile" "profiles/ablation/$v.jsa"
-          done
+          java -Xshare:dump -XX:+AOTClassLinking -XX:PortableProfile=profiles/merged-zxing.profile \
+            -XX:SharedArchiveFile=profiles/portable-profile.jsa -Xlog:aot \
+            -cp zxing/javase/target/javase-3.5.2-jar-with-dependencies.jar | tee -a out/dump.log | grep "PortableProfile: training data"
           # base-jsa: classes loaded by one run of small, at both sizes
           java -XX:DumpLoadedClassList=profiles/small.classlist \
             -jar zxing/javase/target/javase-3.5.2-jar-with-dependencies.jar --recursive --brief --try_harder dat/zxing/benchmark > /dev/null
           java -Xshare:dump -XX:+AOTClassLinking -XX:SharedClassListFile=profiles/small.classlist \
             -XX:SharedArchiveFile=profiles/base.jsa -Xlog:aot -cp zxing/javase/target/javase-3.5.2-jar-with-dependencies.jar >> out/dump.log
-          ls -l profiles/*.jsa profiles/ablation/*.jsa
+          ls -l profiles/*.jsa
 
-      - name: Time ${{ matrix.size }} (none, base, full profile, ablation variants)
+      - name: Time ${{ matrix.size }} (none, base-jsa, profile-jsa)
         working-directory: zxing-experiment
         env:
           SIZE: ${{ matrix.size }}
@@ -138,7 +130,7 @@ jobs:
           SIZE: ${{ matrix.size }}
         run: |
           set -o pipefail
-          python3 diag_zxing.py none profile-jsa abl-no-receivers abl-no-receivers+count | tee "out/diag-$SIZE.log"
+          python3 diag_zxing.py none profile-jsa | tee "out/diag-$SIZE.log"
           { echo "### zxing $SIZE diagnostics"; echo '```'; cat "out/diag-$SIZE.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -150,6 +142,5 @@ jobs:
             zxing-experiment/profiles/merged-zxing.profile
             zxing-experiment/profiles/small.classlist
             zxing-experiment/profiles/merged-zxing-nojdk.profile
-            zxing-experiment/profiles/ablation/*.profile
             zxing-experiment/zxing/core/target/portable.profile
             zxing-experiment/zxing/javase/target/portable.profile

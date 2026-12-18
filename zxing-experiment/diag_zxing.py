@@ -1,7 +1,7 @@
 """Where a DaCapo zxing workload (SIZE) spends its JIT effort, per time_zxing.py config: wall and CPU
 time, compile time and methods per tier (-XX:+CITime), and uncommon traps by reason
 (-Xlog:deoptimization=debug). Each config runs REPS times; the table shows medians.
-Usage: SIZE=default python3 diag_zxing.py none profile-jsa abl-no-receivers"""
+Usage: SIZE=default python3 diag_zxing.py none base-jsa profile-jsa"""
 import os
 import re
 import resource
@@ -25,14 +25,12 @@ OUT = ROOT / "out"
 TIER = re.compile(r"^[ \t]+(C1|C2|Tier\d) \{.*standard:\s*([\d.,]+) s, \d+ bytes, (\d+) methods; osr:\s*([\d.,]+) s, \d+ bytes, (\d+) methods", re.M)
 # "... trap_bci=1 unstable_if reinterpret pc=..."
 TRAP = re.compile(r"trap_bci=\d+ (?:osr_bci=\d+ )?(\S+) \S+ pc=")
+JSAS = {"base-jsa": "base.jsa", "profile-jsa": "portable-profile.jsa"}  # as in time_zxing.py
 
 
 def archive(config):
-    """The AOTCache flags of a time_zxing.py config, e.g. abl-minimal -> profiles/ablation/minimal.jsa."""
-    if config == "none":
-        return []
-    jsa = "portable-profile.jsa" if config == "profile-jsa" else f"ablation/{config.removeprefix('abl-')}.jsa"
-    return ["-XX:AOTMode=on", f"-XX:AOTCache={ROOT / 'profiles' / jsa}"]
+    """The AOTCache flags of a time_zxing.py config."""
+    return [] if config == "none" else ["-XX:AOTMode=on", f"-XX:AOTCache={ROOT / 'profiles' / JSAS[config]}"]
 
 
 def run(config, rep):

@@ -26,16 +26,13 @@ APP = ["-jar", str(JAR), "--recursive", "--brief", "--try_harder", str(SIZES[SIZ
 #                         where the class list is from one run of small: java -XX:DumpLoadedClassList=profiles/small.classlist <APP>
 #   portable-profile.jsa  java -Xshare:dump -XX:+AOTClassLinking -XX:PortableProfile=profiles/merged-zxing.profile
 #                              -XX:SharedArchiveFile=profiles/portable-profile.jsa -cp <JAR>
-#   ablation/<v>.jsa      as portable-profile.jsa, from profiles/ablation/<v>.profile (ablate_profile.py)
 # Both run with AOTCache, which replays training data if the archive has any; AOTMode=on fails the run
 # if the archive cannot be used. Each config runs only if its archive exists.
 JSA = lambda name: ["-XX:AOTMode=on", f"-XX:AOTCache={ROOT / 'profiles' / name}"]
 CONFIGS = {"none": []}
 CONFIGS |= {c: JSA(a) for c, a in {"base-jsa": "base.jsa", "profile-jsa": "portable-profile.jsa"}.items()
             if (ROOT / "profiles" / a).exists()}
-# Leave-one-out profiles (plan step 1b), e.g. abl-no-traps
-CONFIGS |= {f"abl-{a.stem}": JSA(f"ablation/{a.name}") for a in sorted((ROOT / "profiles" / "ablation").glob("*.jsa"))}
-# ONLY: comma-separated config names or globs to run, e.g. ONLY='none,profile-jsa,abl-*'
+# ONLY: comma-separated config names or globs to run, e.g. ONLY='none,*-jsa'
 if os.environ.get("ONLY"):
     CONFIGS = {c: f for c, f in CONFIGS.items() if any(fnmatch.fnmatch(c, g) for g in os.environ["ONLY"].split(","))}
 ROUNDS = int(os.environ.get("ROUNDS", "30"))
@@ -90,8 +87,7 @@ def paired(c, ref):
           f"Wilcoxon p={p}")
 
 
-if ROUNDS > 1:
+if ROUNDS > 1 and "none" in CONFIGS:
     for c in CONFIGS:
-        for ref in ("none", "profile-jsa") if c.startswith("abl-") else ("none",):
-            if ref in CONFIGS and ref != c:
-                paired(c, ref)
+        if c != "none":
+            paired(c, "none")
