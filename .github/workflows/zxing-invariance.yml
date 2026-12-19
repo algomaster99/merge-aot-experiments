@@ -1,0 +1,25 @@
+name: zxing profile invariance
+
+# zxing 3.5.2's unit tests (fork algomaster99/zxing, branch aotcache-setup: 3.5.2 + the method-data profile)
+# vs DaCapo zxing small and default; see dacapo-invariance.yml.
+
+on:
+  pull_request:
+    paths:
+      - 'zxing-experiment/zxing'
+      - '.github/workflows/zxing-invariance.yml'
+  workflow_dispatch:
+
+jobs:
+  invariance:
+    uses: ./.github/workflows/dacapo-invariance.yml
+    with:
+      name: zxing
+      experiment-dir: zxing-experiment
+      submodule: zxing-experiment/zxing
+      benchmarks: zxing
+      app-prefixes: com.google.zxing.
+      # One test JVM per module: core and javase.
+      record-tests: |
+        (cd zxing && mvn -B -q --no-transfer-progress clean test -P method-data)
+        for m in core javase; do cp zxing/$m/target/method-data.log out/logs/tests-$RUN/$m.log; done
