@@ -1,0 +1,29 @@
+name: biojava profile invariance
+
+# biojava 7.0.2's unit tests (fork algomaster99/biojava, branch dacapo-invariance: biojava-7.0.2 + DaCapo's
+# biojava.patch + the method-data profile) vs DaCapo biojava small and default; see dacapo-invariance.yml.
+
+on:
+  pull_request:
+    paths:
+      - 'biojava-dacapo/**'
+      - '.github/workflows/biojava-invariance.yml'
+  workflow_dispatch:
+
+jobs:
+  invariance:
+    uses: ./.github/workflows/dacapo-invariance.yml
+    with:
+      name: biojava
+      experiment-dir: biojava-dacapo
+      submodule: biojava-dacapo/biojava
+      benchmarks: biojava
+      app-prefixes: org.biojava.nbio.
+      # Input of the large size only (244 MB).
+      fetch-args: --exclude 'dat/biojava/slice_28f_519R_gg_norm_tax.fasta'
+      # Installs biojava-structure and its deps (aa-prop needs it) so the tests below run without -am.
+      setup: (cd biojava && mvn -B -q --no-transfer-progress install -DskipTests -pl biojava-aa-prop -am)
+      # Workload = aa-prop's CommandPrompt on core's sequences: one test JVM each for biojava-core and biojava-aa-prop.
+      record-tests: |
+        (cd biojava && mvn -B -q --no-transfer-progress clean test -P method-data -pl biojava-core,biojava-aa-prop)
+        for m in biojava-core biojava-aa-prop; do cp biojava/$m/target/method-data.log out/logs/tests-$RUN/$m.log; done
