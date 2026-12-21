@@ -17,9 +17,6 @@ jobs:
       name: zxing
       experiment-dir: zxing-experiment
       submodule: zxing-experiment/zxing
-      benchmarks: zxing
       app-prefixes: com.google.zxing.
-      # One test JVM per module: core and javase.
-      record-tests: |
-        (cd zxing && mvn -B -q --no-transfer-progress clean test -P method-data)
-        for m in core javase; do cp zxing/$m/target/method-data.log out/logs/tests-$RUN/$m.log; done
+      jars: |
+        zxing/javase-3.5.2-jar-with-dependencies.jar core/target/classes javase/target/classes
