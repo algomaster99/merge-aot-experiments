@@ -64,9 +64,11 @@ for c, rs in results.items():
     print(f"{c:14} real {st.mean(real):.3f}s ± {st.stdev(real) if len(real) > 1 else 0:.3f}  median {st.median(real):.3f}s  "
           f"user+sys {st.mean(cpu):.3f}s  (n={len(rs)})")
 mean_real = {c: st.mean(r for r, _ in rs) for c, rs in results.items()}
-for c in CONFIGS:
-    if c != "none" and "none" in CONFIGS:
-        print(f"speedup {c:14} (mean real, none / {c}): {mean_real['none'] / mean_real[c]:.3f}x")
+# (config, reference) pairs: each archive against none, and profile-jsa against base-jsa
+PAIRS = [(c, "none") for c in CONFIGS if c != "none" and "none" in CONFIGS]
+PAIRS += [("profile-jsa", "base-jsa")] if {"profile-jsa", "base-jsa"} <= CONFIGS.keys() else []
+for c, ref in PAIRS:
+    print(f"speedup {c:14} vs {ref:12} (mean real, {ref} / {c}): {mean_real[ref] / mean_real[c]:.3f}x")
 
 
 def paired(c, ref):
@@ -82,7 +84,6 @@ def paired(c, ref):
           f"Wilcoxon p={p}")
 
 
-if ROUNDS > 1 and "none" in CONFIGS:
-    for c in CONFIGS:
-        if c != "none":
-            paired(c, "none")
+if ROUNDS > 1:
+    for c, ref in PAIRS:
+        paired(c, ref)
