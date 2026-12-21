@@ -148,9 +148,9 @@ jobs:
         working-directory: ${{ inputs.experiment-dir }}
         run: bash build.sh
 
-      # base-profile-jsa is base-jsa's class list plus the profile, so the two differ only in the profile's training
-      # data and the classes it adds. Its dump must log the facts it read: a dump that cannot read the profile
-      # still writes an archive.
+      # base-profile-jsa is base-jsa's class list plus the profile's facts for those classes only (filter_profile.py),
+      # so the two archives hold the same classes and differ only in training data. Its dump must log the facts it
+      # read: a dump that cannot read the profile still writes an archive.
       - name: Create base-profile-jsa${{ inputs.base-jsa && ' and base-jsa' || '' }} from the class list of one ${{ inputs.base-jsa-size }} run
         working-directory: ${{ inputs.experiment-dir }}
         run: |
@@ -158,14 +158,21 @@ jobs:
           mkdir -p out
           mapfile -t app < <(bash workload.sh args "$BASE_SIZE")
           java -XX:DumpLoadedClassList="profiles/$BASE_SIZE.classlist" "${app[@]}" > /dev/null
+          python3 "$GITHUB_WORKSPACE/portable-profile/filter_profile.py" profiles/merged.profile "profiles/$BASE_SIZE.classlist" \
+            "profiles/merged-$BASE_SIZE.profile" | tee out/filter.log
           # dump ARCHIVE [FLAG...]: profiles/ARCHIVE from the class list, log in out/dump-ARCHIVE.log
           dump() { local a=$1; shift
                    java -Xshare:dump -XX:+AOTClassLinking -XX:SharedClassListFile="profiles/$BASE_SIZE.classlist" \
                      -XX:SharedArchiveFile="profiles/$a" -Xlog:aot -cp "$(bash workload.sh classpath)" "$@" | tee "out/dump-$a.log"; }
-          dump base-profile.jsa -XX:PortableProfile=profiles/merged.profile | grep "PortableProfile: .* facts"
+          dump base-profile.jsa -XX:PortableProfile="profiles/merged-$BASE_SIZE.profile" | grep "PortableProfile: .* facts"
           if ${{ inputs.base-jsa }}; then dump base.jsa > /dev/null; fi
-          { echo "### ${{ inputs.name }} archives ($SIZE job), class list of one $BASE_SIZE run: $(wc -l < "profiles/$BASE_SIZE.classlist") lines"
-            for f in out/dump-*.log; do a=${f#out/dump-}; echo "- ${a%.log}: $(grep -o 'Number of classes [0-9]*' "$f" | tail -1)"; done
+          { echo "### ${{ inputs.name }} archives ($SIZE job), class list of one $BASE_SIZE run"
+            echo "$(sed 's|^profiles/||' out/filter.log)"
+            echo; echo "| archive | platform-loader classes | app-loader classes | MethodTrainingData |"; echo "|---|---|---|---|"
+            for f in out/dump-*.log; do a=${f#out/dump-}
+              n() { grep -o "$1 *= *[0-9]*" "$f" | tail -1 | grep -o '[0-9]*$'; }
+              echo "| ${a%.log} | $(n 'Platform loader initiated classes') | $(n 'App      loader initiated classes') | $(n 'MethodTrainingData') |"
+            done
           } >> "$GITHUB_STEP_SUMMARY"
           ls -l profiles/*.jsa
 
