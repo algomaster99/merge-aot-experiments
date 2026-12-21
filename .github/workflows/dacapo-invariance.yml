@@ -17,9 +17,9 @@ on:
         type: string
         required: true
       submodule:
-        description: Path of the project submodule
+        description: Path of the project submodule (empty if setup fetches the tests some other way)
         type: string
-        required: true
+        default: ''
       benchmarks:
         description: Space-separated DaCapo benchmarks built from the project, e.g. "luindex lusearch"
         type: string
@@ -70,6 +70,7 @@ jobs:
           submodules: false
 
       - name: Init project submodule
+        if: inputs.submodule != ''
         run: |
           git config --global url."https://github.com/".insteadOf "git@github.com:"
           git submodule update --init --depth 1 -- "${{ inputs.submodule }}" \
@@ -97,7 +98,7 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
             ~/.ivy2
-          key: ${{ runner.os }}-invariance-${{ inputs.name }}-${{ hashFiles(format('{0}/**/pom.xml', inputs.submodule), format('{0}/**/*.gradle*', inputs.submodule), format('{0}/**/build.xml', inputs.submodule)) }}
+          key: ${{ runner.os }}-invariance-${{ inputs.name }}-${{ hashFiles(format('{0}/**/pom.xml', inputs.experiment-dir), format('{0}/**/*.gradle*', inputs.experiment-dir), format('{0}/**/build.xml', inputs.experiment-dir)) }}
           restore-keys: |
             ${{ runner.os }}-invariance-${{ inputs.name }}-
 
