@@ -26,3 +26,14 @@ jobs:
         git -C batik clean -fdxq
         (cd batik && xvfb-run -a mvn -B -q --no-transfer-progress clean test -P method-data -pl batik-test-old -am)
         for m in batik-util batik-test-old; do cp batik/$m/target/method-data.log out/logs/tests-$RUN/$m.log; done
+        # Build the modules the tests did not build, so every class DaCapo's jar holds is ours (JDK 25).
+        (cd batik && mvn -B -q --no-transfer-progress compile -P method-data -Dcheckstyle.skip)
+      # The workload runs the classes built with JDK 25, not DaCapo's build.
+      replace-jars: |
+        batik/batik-all-1.16.jar batik/batik-anim/target/classes batik/batik-awt-util/target/classes batik/batik-bridge/target/classes batik/batik-codec/target/classes batik/batik-constants/target/classes batik/batik-css/target/classes batik/batik-dom/target/classes batik/batik-extension/target/classes batik/batik-ext/target/classes batik/batik-gui-util/target/classes batik/batik-gvt/target/classes batik/batik-i18n/target/classes batik/batik-parser/target/classes batik/batik-script/target/classes batik/batik-slideshow/target/classes batik/batik-svgbrowser/target/classes batik/batik-svg-dom/target/classes batik/batik-svggen/target/classes batik/batik-svgpp/target/classes batik/batik-svgrasterizer/target/classes batik/batik-swing/target/classes batik/batik-transcoder/target/classes batik/batik-ttf2svg/target/classes batik/batik-util/target/classes batik/batik-xml/target/classes
+      bytecode-check: |
+        batik/batik-bridge/target/classes batik/batik-all-1.16.jar
+        batik/batik-util/target/classes batik/batik-all-1.16.jar
+        batik/batik-dom/target/classes batik/batik-all-1.16.jar
+        batik/batik-css/target/classes batik/batik-all-1.16.jar
+        batik/batik-gvt/target/classes batik/batik-all-1.16.jar
