@@ -32,7 +32,7 @@ on:
         type: string
         required: true
       build-java:
-        description: JDK for the build tool; test JVMs must use $JAVA25 (stock JDK 25)
+        description: JDK for the build tool and javac (keep 25, as for zxing); test JVMs must use $JAVA25 (stock JDK 25)
         type: string
         default: '25'
       setup:
@@ -47,6 +47,12 @@ on:
         required: true
       workload-args:
         description: Extra JVM options for the DaCapo runs
+        type: string
+        default: ''
+      replace-jars:
+        description: >-
+          Lines "<DaCapo jar, relative to its jar/ dir> <class dir or jar> [...]" (paths relative to experiment-dir):
+          the classes the tests ran (built by JDK 25) go into DaCapo's jar, so the workload runs the same bytecode.
         type: string
         default: ''
       bytecode-check:
@@ -139,6 +145,19 @@ jobs:
             python3 dacapo-invariance/fetch_dacapo.py "$RUNNER_TEMP/dacapo" "$b" ${{ inputs.fetch-args }}
           done
 
+      # Hard-linked copy: replaced files get new inodes, so the cached DaCapo subset stays as DaCapo ships it.
+      - name: Put the tested classes into DaCapo's jars
+        env:
+          JARS: ${{ inputs.replace-jars }}
+        run: |
+          rm -rf "$RUNNER_TEMP/dacapo-run" && cp -al "$RUNNER_TEMP/dacapo" "$RUNNER_TEMP/dacapo-run"
+          [ -n "$JARS" ] && echo "### DaCapo jars rebuilt from the fork" >> "$GITHUB_STEP_SUMMARY"
+          while read -r jar srcs; do
+            [ -n "$jar" ] || continue
+            (cd "${{ inputs.experiment-dir }}" && python3 ../dacapo-invariance/replace_jars.py "$RUNNER_TEMP/dacapo-run" "$jar" $srcs) \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+          done <<< "$JARS"
+
       - name: Record the workloads (twice each)
         working-directory: ${{ inputs.experiment-dir }}
         run: |
@@ -147,7 +166,7 @@ jobs:
               for i in 1 2; do
                 d=out/logs/$b/$size-$i
                 mkdir -p $d
-                (cd "$RUNNER_TEMP/dacapo" && "$JAVA25/bin/java" $FLAGS -XX:LogFile="$OLDPWD/$d/$size.log" ${{ inputs.workload-args }} \
+                (cd "$RUNNER_TEMP/dacapo-run" && "$JAVA25/bin/java" $FLAGS -XX:LogFile="$OLDPWD/$d/$size.log" ${{ inputs.workload-args }} \
                   -jar dacapo-23.11-MR2-chopin.jar -s $size $b) > $d/stdout.txt 2>&1 || { tail -40 $d/stdout.txt; exit 1; }
                 echo "$b $size-$i: $(grep -c '^------' $d/$size.log) MethodData; $(grep -h '=====' $d/stdout.txt)"
               done
@@ -164,7 +183,7 @@ jobs:
           echo "### Bytecode of the tested classes vs DaCapo's jars" | tee out/invariance/bytecode.md >> "$GITHUB_STEP_SUMMARY"
           while read -r ours jar prefix; do
             [ -n "$ours" ] || continue
-            python3 ../dacapo-invariance/bytecode_check.py "$ours" "$RUNNER_TEMP/dacapo/dacapo-23.11-MR2-chopin/jar/$jar" \
+            python3 ../dacapo-invariance/bytecode_check.py "$ours" "$RUNNER_TEMP/dacapo-run/dacapo-23.11-MR2-chopin/jar/$jar" \
               --prefix "$prefix" --javap "$JAVA25/bin/javap" --diff out/skip-classes.txt | tee -a out/invariance/bytecode.md >> "$GITHUB_STEP_SUMMARY"
           done <<< "$CHECKS"
 
