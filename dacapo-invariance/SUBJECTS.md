@@ -7,6 +7,8 @@ stock JDK 25.
 Inclusion criteria:
 1. The DaCapo workload runs on stock JDK 25 with the stock harness and without changes to the benchmark jars.
 2. The project has its own unit test suite, separate from the benchmark, that exercises the code the workload runs.
+3. The tests run most (more than half) of the project's methods that the `default` workload runs: "methods covered"
+   for the T–D pair in the invariance report, which prints the verdict (`invariance.py`, `MIN_COVERED`).
 
 Tests that are the benchmark itself, or the source of it, are not counted (e.g. sunflow's `BenchmarkTest`,
 Eclipse JDT's performance tests).

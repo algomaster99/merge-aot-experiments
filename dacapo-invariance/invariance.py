@@ -332,6 +332,7 @@ def main(logdir, out, name):
 # ---- report
 
 TOL = 0.05  # a cross-source pair "varies" if it agrees this much less than the same source recorded twice
+MIN_COVERED = 0.5  # inclusion: the tests run more than this share of the app methods the default workload runs
 TABLE = [  # (label, feature, form, metric, meaning); every value is 1 when the two profiles are identical
     ("methods covered", "methods", "set", "B_covered", "share of the 2nd source's methods the 1st also ran"),
     ("method hot order", "hotness", "raw", "spearman", "same hot-to-cold order (rank correlation)"),
@@ -389,6 +390,12 @@ def render(name, sources, rows, pairs, rec, mixed):
            "- *same source twice*: each source was recorded twice; this is the lowest agreement between its two "
            "recordings (over tests, small, default). It is the noise floor: what differs between two runs of the same thing.",
            f"- *varies*: some pair of different sources agrees more than {TOL} less than the noise floor.", ""]
+    for t, d in [(a, b) for a, b in cross if kind(a) == "tests" and kind(b) == "default"]:
+        cov, n = val.get((t, d, "app", "methods", "set", "B_covered")), val.get((t, d, "app", "methods", "set", "B"))
+        if ok(cov):
+            verdict = "include" if cov > MIN_COVERED else "exclude"
+            out += [f"**Inclusion (tests must run most of the {name} methods the default workload runs):** "
+                    f"{cov:.2f} of {n} → {verdict} (threshold > {MIN_COVERED}).", ""]
     out += md_table(["source", "app methods profiled", "other methods profiled", "methods compiled"],
                     [[n, count("app", m), count("other", m), len(t)] for n, (m, t) in sources.items()])
     for g in ("app", "other"):
