@@ -1,13 +1,16 @@
 name: portable profile (reusable)
 
-# For one project: record its own test-suite profile on the portable-profile JDK, merge it
-# (portable-profile/merge_profiles.py), take the class list of one workload run at base-jsa-size, and create from
-# it a JSA with the profile's training data (base-profile-jsa) and, if base-jsa, the same JSA without the profile
-# (base-jsa); then, per workload size, time the workload in fresh JVMs with no archive and with each JSA
-# (portable-profile/time_workload.py) and log where the JIT effort goes (portable-profile/diag_workload.py).
+# For one project:
+#   profile job        record its own test-suite profile once on the portable-profile JDK and merge it
+#                      (portable-profile/merge_profiles.py); every size job gets the same merged profile
+#   one job per size   build the workload, take the class list of one run at base-jsa-size, filter the profile to
+#                      it (filter_profile.py), dump base-profile-jsa (list + profile) and, if base-jsa, base-jsa
+#                      (list only); time none and each JSA in fresh JVMs (time_workload.py, rounds or size-rounds)
+#                      and log where the JIT effort goes (diag_workload.py)
+# Call it once per run: the profile artifact is named after the project.
 #
 # The experiment directory provides:
-#   build.sh               builds what the workload runs and prepares its data; runs after the tests
+#   build.sh               compiles the project and builds what the workload runs, and prepares its data
 #   workload.sh classpath  prints the class path the workload runs with; the JSAs are dumped with it
 #   workload.sh args SIZE  prints the arguments of one run, one per line; runs start in the experiment directory
 #                          and their stdout must be the same in every run
@@ -60,6 +63,10 @@ on:
         description: Timed rounds per configuration (plus one discarded warm-up round)
         type: string
         default: '30'
+      size-rounds:
+        description: Space-separated SIZE=ROUNDS overrides of rounds for long sizes, e.g. "large=5"
+        type: string
+        default: ''
       jdk-url:
         description: The portable-profile JDK
         type: string
@@ -76,8 +83,65 @@ jobs:
           SIZES: ${{ inputs.sizes }}
         run: echo "list=$(jq -cn --arg s "$SIZES" '$s | split(" ") | map(select(length > 0))')" >> "$GITHUB_OUTPUT"
 
+  # The tests run once; every size job times the same merged profile.
+  profile:
+    runs-on: ubuntu-latest
+    env:
+      EXP: ${{ inputs.experiment-dir }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: false
+
+      - name: Init the project submodule
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init -- "${{ inputs.submodule }}"
+
+      - name: Download portable-profile JDK
+        run: curl -fsSL -o jdk-portable.tar.gz "${{ inputs.jdk-url }}"
+
+      - name: Set up portable-profile JDK
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: jdkfile
+          java-version: '25'
+          jdkFile: jdk-portable.tar.gz
+
+      - name: Check the JDK records and reads profiles
+        run: test "$(java -XX:+PrintFlagsFinal -version | grep -cE ' PortableProfile(Output)? ')" -eq 2
+
+      - name: Cache Maven dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-maven-${{ inputs.name }}-${{ hashFiles(format('{0}/**/pom.xml', inputs.submodule)) }}
+          restore-keys: |
+            ${{ runner.os }}-maven-${{ inputs.name }}-
+            ${{ runner.os }}-maven-
+
+      - name: Record test-suite profiles
+        working-directory: ${{ inputs.submodule }}
+        run: |
+          ${{ inputs.record-command }}
+          for m in ${{ inputs.modules }}; do ls -l "$m/target/portable.profile"; done
+
+      - name: Merge profiles (project + JDK classes)
+        run: |
+          targets=$(for m in ${{ inputs.modules }}; do echo "${{ inputs.submodule }}/$m/target"; done)
+          python3 portable-profile/merge_profiles.py --jdk "$JAVA_HOME" --out "$EXP/profiles/merged.profile" $targets
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.name }}-profile
+          path: |
+            ${{ inputs.experiment-dir }}/profiles/merged.profile
+            ${{ inputs.experiment-dir }}/profiles/merged-nojdk.profile
+          if-no-files-found: error
+
   timing:
-    needs: sizes
+    needs: [sizes, profile]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -133,16 +197,11 @@ jobs:
           python3 portable-profile/fetch_dacapo.py "$RUNNER_TEMP/dacapo" "${{ inputs.dacapo }}" ${{ inputs.dacapo-fetch-args }}
           echo "DACAPO_DIR=$RUNNER_TEMP/dacapo" >> "$GITHUB_ENV"
 
-      - name: Record test-suite profiles
-        working-directory: ${{ inputs.submodule }}
-        run: |
-          ${{ inputs.record-command }}
-          for m in ${{ inputs.modules }}; do ls -l "$m/target/portable.profile"; done
-
-      - name: Merge profiles (project + JDK classes)
-        run: |
-          targets=$(for m in ${{ inputs.modules }}; do echo "${{ inputs.submodule }}/$m/target"; done)
-          python3 portable-profile/merge_profiles.py --jdk "$JAVA_HOME" --out "$EXP/profiles/merged.profile" $targets
+      - name: Download the merged test profile
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.name }}-profile
+          path: ${{ inputs.experiment-dir }}/profiles
 
       - name: Build the workload
         working-directory: ${{ inputs.experiment-dir }}
@@ -179,8 +238,11 @@ jobs:
       - name: Time ${{ matrix.size }} (none${{ inputs.base-jsa && ', base-jsa' || '' }}, base-profile-jsa)
         env:
           ROUNDS: ${{ inputs.rounds }}
+          SIZE_ROUNDS: ${{ inputs.size-rounds }}
         run: |
           set -o pipefail
+          for kv in $SIZE_ROUNDS; do [ "${kv%%=*}" = "$SIZE" ] && ROUNDS=${kv#*=}; done
+          export ROUNDS
           python3 -m pip install --quiet scipy  # Wilcoxon p-values
           python3 portable-profile/time_workload.py "$EXP" | tee "$EXP/out/timing-$SIZE.log"
           { echo "### ${{ inputs.name }} $SIZE, $ROUNDS rounds"
