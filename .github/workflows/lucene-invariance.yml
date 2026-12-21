@@ -1,0 +1,34 @@
+name: lucene profile invariance
+
+# Lucene 9.7.0's unit tests (fork algomaster99/lucene, branch dacapo-invariance: releases/lucene/9.7.0 + the
+# method-data Gradle script) vs DaCapo luindex and lusearch, small and default; see dacapo-invariance.yml.
+
+on:
+  pull_request:
+    paths:
+      - 'lucene-dacapo/**'
+      - '.github/workflows/lucene-invariance.yml'
+  workflow_dispatch:
+
+jobs:
+  invariance:
+    uses: ./.github/workflows/dacapo-invariance.yml
+    with:
+      name: lucene
+      experiment-dir: lucene-dacapo
+      submodule: lucene-dacapo/lucene
+      benchmarks: luindex lusearch
+      app-prefixes: org.apache.lucene.
+      # DaCapo's Lucene jars were built with this JDK; it gives byte-identical classes (newer 11.0.x javac shifts bcis).
+      build-java: '11.0.24+8'
+      # Error Prone runs by default when CI is set; skip it like DaCapo's build.
+      setup: |
+        cd lucene && ./gradlew --no-daemon -Pvalidation.errorprone=false \
+          :lucene:core:testClasses :lucene:queryparser:testClasses :lucene:demo:testClasses
+      # One test JVM per module (core, queryparser, demo: the Lucene code the workloads run), one module at a time.
+      record-tests: |
+        (cd lucene && ./gradlew --no-daemon --max-workers=1 -Pvalidation.errorprone=false -Pmethod.data="$JAVA25" \
+          :lucene:core:test :lucene:queryparser:test :lucene:demo:test)
+        for m in core queryparser demo; do cp lucene/lucene/$m/build/method-data.log out/logs/tests-$RUN/$m.log; done
+      # lusearch's large-size index (~880 MB) is not needed for small and default.
+      fetch-args: --exclude 'dat/lusearch/index-enwiki/*'
