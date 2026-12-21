@@ -17,23 +17,6 @@ jobs:
       name: batik
       experiment-dir: batik-dacapo
       submodule: batik-dacapo/batik
-      benchmarks: batik
       app-prefixes: org.apache.batik.
-      # The Swing tests wait without a timeout if no JFrame can open, so give them a display.
-      setup: command -v xvfb-run || { sudo apt-get update -q && sudo apt-get install -y -q xvfb; }
-      # One test JVM per module: batik-util and batik-test-old (the regard.xml suites); reset test outputs first.
-      record-tests: |
-        git -C batik clean -fdxq
-        (cd batik && xvfb-run -a mvn -B -q --no-transfer-progress clean test -P method-data -pl batik-test-old -am)
-        for m in batik-util batik-test-old; do cp batik/$m/target/method-data.log out/logs/tests-$RUN/$m.log; done
-        # Build the modules the tests did not build, so every class DaCapo's jar holds is ours (JDK 25).
-        (cd batik && mvn -B -q --no-transfer-progress compile -P method-data -Dcheckstyle.skip)
-      # The workload runs the classes built with JDK 25, not DaCapo's build.
-      replace-jars: |
-        batik/batik-all-1.16.jar batik/batik-anim/target/classes batik/batik-awt-util/target/classes batik/batik-bridge/target/classes batik/batik-codec/target/classes batik/batik-constants/target/classes batik/batik-css/target/classes batik/batik-dom/target/classes batik/batik-extension/target/classes batik/batik-ext/target/classes batik/batik-gui-util/target/classes batik/batik-gvt/target/classes batik/batik-i18n/target/classes batik/batik-parser/target/classes batik/batik-script/target/classes batik/batik-slideshow/target/classes batik/batik-svgbrowser/target/classes batik/batik-svg-dom/target/classes batik/batik-svggen/target/classes batik/batik-svgpp/target/classes batik/batik-svgrasterizer/target/classes batik/batik-swing/target/classes batik/batik-transcoder/target/classes batik/batik-ttf2svg/target/classes batik/batik-util/target/classes batik/batik-xml/target/classes
-      bytecode-check: |
-        batik/batik-bridge/target/classes batik/batik-all-1.16.jar
-        batik/batik-util/target/classes batik/batik-all-1.16.jar
-        batik/batik-dom/target/classes batik/batik-all-1.16.jar
-        batik/batik-css/target/classes batik/batik-all-1.16.jar
-        batik/batik-gvt/target/classes batik/batik-all-1.16.jar
+      jars: |
+        batik-all-1.16.jar batik-anim/target/classes batik-awt-util/target/classes batik-bridge/target/classes batik-codec/target/classes batik-constants/target/classes batik-css/target/classes batik-dom/target/classes batik-extension/target/classes batik-ext/target/classes batik-gui-util/target/classes batik-gvt/target/classes batik-i18n/target/classes batik-parser/target/classes batik-script/target/classes batik-slideshow/target/classes batik-svgbrowser/target/classes batik-svg-dom/target/classes batik-svggen/target/classes batik-svgpp/target/classes batik-svgrasterizer/target/classes batik-swing/target/classes batik-transcoder/target/classes batik-ttf2svg/target/classes batik-util/target/classes batik-xml/target/classes
