@@ -22,6 +22,7 @@ Eclipse JDT's performance tests).
 | tradesoap | DayTrader svn-1904225 on WildFly 26.1.3 | 1 | Same as tradebeans. |
 | h2o | h2o-3 3.42.0.2 | 1 | h2o refuses Java > 17 ("Only Java versions 8-17 are supported"); it runs only with its override `-Dsys.ai.h2o.debug.allowJavaVersions=25`. |
 | sunflow | Sunflow 0.07.2 | 2 | No unit tests. The only test class, `org.sunflow.system.BenchmarkTest`, is the rendering benchmark the workload runs. |
+| avrora | Avrora cvs-20131011 (git import 33d/avrora `2d3eb25`) | 3 | Its own regression suites (interpreter, probes, disassembler, interrupts, timers, jintgen `.tst` files) and JUnit tests run 0.31 of the 649 avrora methods with MethodData in DaCapo avrora default. None of the sensor-network simulation the workload runs is covered: `avrora.sim.radio` 0 of 62, `avrora.sim.platform` 0 of 47, `avrora.sim.mcu` 19 of 78. Measured locally on JDK 25, 2026-12-21; recording script on fork algomaster99/avrora branch `dacapo-invariance`. |
 | graphchi | graphchi-java 0.2.2 (`e5136d5`) | 3 | Its 30 JUnit tests (vertex and data-converter classes) run 15 of the 40 `edu.cmu.graphchi.` methods with MethodData in DaCapo graphchi default (0.38; small: 15 of 32). Measured locally on JDK 25 against DaCapo's graphchi jar, 2026-12-21. |
 
 ## Included
@@ -34,5 +35,5 @@ Eclipse JDT's performance tests).
 | biojava | BioJava | 7.0.2 + DaCapo's biojava.patch | JUnit, biojava-core + biojava-aa-prop | #47 |
 | pmd | PMD | 6.55.0 + DaCapo's pmd.patch | JUnit, pmd-core + pmd-java (+ pmd-test, pmd-test-schema) | #48 |
 
-Criterion 3 is checked by each PR's CI report ("Inclusion" line). Other candidates are being set up: avrora, eclipse,
+Criterion 3 is checked by each PR's CI report ("Inclusion" line). Other candidates are being set up: eclipse,
 h2, jme, jython, kafka, luindex + lusearch (Lucene 9.7.0), spring, tomcat and xalan.
