@@ -22,8 +22,16 @@ jobs:
       # Input of the large size only (244 MB).
       fetch-args: --exclude 'dat/biojava/slice_28f_519R_gg_norm_tax.fasta'
       # Installs biojava-structure and its deps (aa-prop needs it) so the tests below run without -am.
-      setup: (cd biojava && mvn -B -q --no-transfer-progress install -DskipTests -pl biojava-aa-prop -am)
+      # Its package phase also builds the fat jar (assembly:single); keep a copy since the test run cleans target/.
+      setup: |
+        (cd biojava && mvn -B -q --no-transfer-progress install -DskipTests -pl biojava-aa-prop -am)
+        cp biojava/biojava-aa-prop/target/AAProperties-jar-with-dependencies.jar built-AAProperties.jar
       # Workload = aa-prop's CommandPrompt on core's sequences: one test JVM each for biojava-core and biojava-aa-prop.
       record-tests: |
         (cd biojava && mvn -B -q --no-transfer-progress clean test -P method-data -pl biojava-core,biojava-aa-prop)
         for m in biojava-core biojava-aa-prop; do cp biojava/$m/target/method-data.log out/logs/tests-$RUN/$m.log; done
+      # The workload runs the fat jar built on JDK 25 (kept outside target/, which the test run cleans).
+      replace-jars: |
+        biojava/AAProperties-jar-with-dependencies.jar built-AAProperties.jar
+      bytecode-check: |
+        built-AAProperties.jar biojava/AAProperties-jar-with-dependencies.jar org/biojava/nbio/
