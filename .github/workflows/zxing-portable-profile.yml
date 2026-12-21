@@ -1,0 +1,146 @@
+name: zxing portable profile
+
+# For each DaCapo zxing size: record zxing's own test-suite profile, merge it
+# (zxing-experiment/merge_profiles.py), create a JSA with training data from
+# it (branch directions and null_seen as MethodData) and an AppCDS JSA from the class list of one small run (base-jsa), then
+# time the workload in fresh JVMs with no archive and with each JSA
+# (time_zxing.py), and log where the JIT effort goes (diag_zxing.py).
+
+on:
+  pull_request:
+    paths:
+      - 'zxing-experiment/**'
+      - '.github/workflows/zxing-portable-profile.yml'
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: 'Timed rounds per configuration (plus one discarded warm-up round)'
+        required: false
+        default: '30'
+
+env:
+  JDK_URL: https://github.com/algomaster99/jdk/releases/download/jdk-aot-portable-profile-519fc94502c/jdk-aot-portable-profile-519fc94502c.tar.gz
+
+jobs:
+  timing:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        size: [small, default]  # DaCapo's zxing.cnf has no large size
+
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          submodules: false
+
+      - name: Init zxing submodule
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init -- zxing-experiment/zxing
+
+      - name: Download portable-profile JDK
+        run: curl -fsSL -o jdk-portable.tar.gz "$JDK_URL"
+
+      - name: Set up portable-profile JDK
+        uses: actions/setup-java@f2beeb24e141e01a676f977032f5a29d81c9e27e # v5.1.0
+        with:
+          distribution: jdkfile
+          java-version: '25'
+          jdkFile: jdk-portable.tar.gz
+
+      # merge_profiles.py and time_zxing.py look for the JDK at its sdkman path.
+      - name: Expose the JDK where the scripts look for it
+        run: |
+          mkdir -p ~/.sdkman/candidates/java
+          ln -s "$JAVA_HOME" ~/.sdkman/candidates/java/jdk-25+aot-portable
+          # The JDK must have the flags that record and read profiles.
+          java -XX:+PrintFlagsFinal -version | grep -E ' PortableProfile(Output)? '
+          test "$(java -XX:+PrintFlagsFinal -version | grep -cE ' PortableProfile(Output)? ')" -eq 2
+
+      - name: Cache Maven dependencies
+        uses: actions/cache@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-maven-zxing-${{ hashFiles('zxing-experiment/zxing/**/pom.xml') }}
+          restore-keys: |
+            ${{ runner.os }}-maven-zxing-
+            ${{ runner.os }}-maven-
+
+      - name: Record test-suite profiles
+        working-directory: zxing-experiment/zxing
+        run: |
+          mvn -B -q --no-transfer-progress clean test -P portable-profile
+          ls -l core/target/portable.profile javase/target/portable.profile
+
+      - name: Merge profiles (zxing + JDK classes)
+        working-directory: zxing-experiment
+        run: python3 merge_profiles.py
+
+      # Same as DaCapo's build.xml; no clean, so target/portable.profile stays.
+      - name: Build the benchmark jar
+        working-directory: zxing-experiment/zxing
+        run: |
+          mvn -B -q --no-transfer-progress -DskipTests -Dmaven.javadoc.skip=true -Dcheckstyle.skip install
+          mvn -B -q --no-transfer-progress -f javase/pom.xml -DskipTests -Dmaven.javadoc.skip=true -Dcheckstyle.skip package assembly:single
+
+      # DaCapo's data target copies the .png/.jpg files of core/src/test/resources
+      # into dat/zxing; dacapo-zxing.MD5 is DaCapo 23.11-MR2's checksum list for them.
+      - name: Prepare DaCapo zxing data
+        working-directory: zxing-experiment
+        run: |
+          mkdir -p dat/zxing
+          rsync -a --include='*/' --include='*.png' --include='*.jpg' --exclude='*' --prune-empty-dirs \
+            zxing/core/src/test/resources/ dat/zxing/
+          md5sum -c --quiet dacapo-zxing.MD5
+          test "$(find dat/zxing -type f | wc -l)" -eq "$(wc -l < dacapo-zxing.MD5)"
+
+      # The profile dump must log the training data it read: a dump that cannot read the
+      # profile still writes an archive, from the JDK's default class list.
+      - name: Create JSAs from the profile and the small class list
+        working-directory: zxing-experiment
+        run: |
+          set -o pipefail
+          mkdir -p out
+          java -Xshare:dump -XX:+AOTClassLinking -XX:PortableProfile=profiles/merged-zxing.profile \
+            -XX:SharedArchiveFile=profiles/portable-profile.jsa -Xlog:aot \
+            -cp zxing/javase/target/javase-3.5.2-jar-with-dependencies.jar | tee -a out/dump.log | grep "PortableProfile: .* facts"
+          # base-jsa: classes loaded by one run of small, at both sizes
+          java -XX:DumpLoadedClassList=profiles/small.classlist \
+            -jar zxing/javase/target/javase-3.5.2-jar-with-dependencies.jar --recursive --brief --try_harder dat/zxing/benchmark > /dev/null
+          java -Xshare:dump -XX:+AOTClassLinking -XX:SharedClassListFile=profiles/small.classlist \
+            -XX:SharedArchiveFile=profiles/base.jsa -Xlog:aot -cp zxing/javase/target/javase-3.5.2-jar-with-dependencies.jar >> out/dump.log
+          ls -l profiles/*.jsa
+
+      - name: Time ${{ matrix.size }} (none, base-jsa, profile-jsa)
+        working-directory: zxing-experiment
+        env:
+          SIZE: ${{ matrix.size }}
+          ROUNDS: ${{ inputs.rounds || '30' }}
+        run: |
+          set -o pipefail
+          python3 -m pip install --quiet scipy  # Wilcoxon p-values
+          python3 time_zxing.py | tee "out/timing-$SIZE.log"
+          { echo "### zxing $SIZE, $ROUNDS rounds"; echo '```'; grep -E "^(speedup|paired) " "out/timing-$SIZE.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      # Compile time and methods per tier (-XX:+CITime) and uncommon traps, 3 runs per config
+      - name: Diagnose ${{ matrix.size }} (JIT time, compiles, traps)
+        working-directory: zxing-experiment
+        env:
+          SIZE: ${{ matrix.size }}
+        run: |
+          set -o pipefail
+          python3 diag_zxing.py none profile-jsa | tee "out/diag-$SIZE.log"
+          { echo "### zxing $SIZE diagnostics"; echo '```'; cat "out/diag-$SIZE.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: zxing-${{ matrix.size }}
+          path: |
+            zxing-experiment/out/
+            zxing-experiment/profiles/merged-zxing.profile
+            zxing-experiment/profiles/small.classlist
+            zxing-experiment/profiles/merged-zxing-nojdk.profile
+            zxing-experiment/zxing/core/target/portable.profile
+            zxing-experiment/zxing/javase/target/portable.profile
