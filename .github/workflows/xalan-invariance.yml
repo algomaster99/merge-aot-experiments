@@ -1,0 +1,45 @@
+name: xalan profile invariance
+
+# Xalan-J 2.7.2's own test suite (fork algomaster99/xalan-test, branch dacapo-invariance: tag xalan-j_2_7_2-rc1
+# + the method-data hook) run against Xalan-J 2.7.2 built from algomaster99/xalan-java (branch dacapo-invariance
+# = tag xalan-j_2_7_2; DaCapo has no xalan patch), vs DaCapo xalan small and default; see dacapo-invariance.yml.
+
+on:
+  pull_request:
+    paths:
+      - 'xalan-dacapo/**'
+      - '.github/workflows/xalan-invariance.yml'
+  workflow_dispatch:
+
+jobs:
+  invariance:
+    uses: ./.github/workflows/dacapo-invariance.yml
+    with:
+      name: xalan
+      experiment-dir: xalan-dacapo
+      submodule: xalan-dacapo/xalan-java
+      benchmarks: xalan
+      # Xalan's own packages (xalan.jar + serializer.jar); org.apache.xml.serialize. is Xerces'.
+      app-prefixes: org.apache.xalan.,org.apache.xpath.,org.apache.xml.dtm.,org.apache.xml.res.,org.apache.xml.utils.,org.apache.xml.serializer.
+      # Ant runs on JDK 8 (Xalan compiles with -source 1.3, as in DaCapo's build); the test JVMs fork on $JAVA25.
+      build-java: '8'
+      setup: |
+        git -C .. submodule update --init --depth 1 -- xalan-dacapo/xalan-test \
+          || git -C .. submodule update --init -- xalan-dacapo/xalan-test
+        if ! command -v ant; then
+          curl -sSfL https://archive.apache.org/dist/ant/binaries/apache-ant-1.10.15-bin.tar.gz | tar xz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/apache-ant-1.10.15/bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/apache-ant-1.10.15/bin:$PATH"
+        fi
+        ant -version
+        (cd xalan-java && CLASSPATH=lib/endorsed/xercesImpl.jar:lib/endorsed/xml-apis.jar ant -q jar)
+        (cd xalan-test && ant -q -Dxalan.relpath=../xalan-java all)
+      # alltest: harness (API), extensions, bugzilla, threads, perf, and conf/accept/contrib in every TrAX flavor,
+      # one forked test JVM each (out/logs/tests-$RUN/<testType>pid<pid>.log); the Ant output goes to ant.txt.
+      record-tests: |
+        out="$PWD/out/logs/tests-$RUN"
+        (cd xalan-test && rm -rf results-* \
+          && ant -Dxalan.relpath=../xalan-java -Dtest.jvm="$JAVA25/bin/java" -Dmethod.data.args="$FLAGS" \
+               -Dmethod.data.dir="$out" -Dfail-on-error=no alltest > "$out/ant.txt" 2>&1) \
+          || { tail -40 "$out/ant.txt"; exit 1; }
+        grep -E 'BUILD|Total time' "$out/ant.txt"
