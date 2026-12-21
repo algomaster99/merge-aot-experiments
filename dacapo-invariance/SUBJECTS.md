@@ -14,7 +14,7 @@ Inclusion criteria:
 
 Both profiles come from the same bytecode, as in the zxing experiment: the fork at DaCapo's version (plus DaCapo's
 patch) is built once with Maven on JDK 25, the tests run those classes, and the same classes replace the project's
-classes in DaCapo's jar (`replace_jars.py`) before the workload runs. Profiles are keyed by bytecode index, and
+classes in DaCapo's jar before the workload runs. Profiles are keyed by bytecode index, and
 DaCapo compiled its jars with JDK 8 or 11 (e.g. 382 of 2548 fop classes differ from a JDK 25 build).
 
 Tests that are the benchmark itself, or the source of it, are not counted (e.g. sunflow's `BenchmarkTest`,

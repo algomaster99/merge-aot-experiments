@@ -13,7 +13,6 @@ from collections import Counter
 from pathlib import Path
 
 APP = ("",)  # class-name prefixes of the project under test; set from --app
-SKIP = set()  # classes whose bytecode differs from DaCapo's (bytecode_check.py); set from --skip-classes
 
 COMPILE = re.compile(r"^\s*\d+\s+\d+ ([ %sbn!]{5}) +([0-4]) +(\S+::\S+)")
 DATA = re.compile(r"^\s*(?:\d+\s+)?bci:\s*(\d+)\s+(\w+Data)\s*(.*)$")
@@ -148,8 +147,7 @@ def calls(e):
 
 
 def group_of(name):
-    n = name.split()[-1]  # skip "static "/"final " prefixes
-    return "skip" if n.split("::")[0] in SKIP else "app" if n.startswith(APP) else "other"
+    return "app" if name.split()[-1].startswith(APP) else "other"  # skip "static "/"final " prefixes
 
 
 def receiver_decision(e):
@@ -169,7 +167,7 @@ def receiver_decision(e):
 def compare(a, b, group):
     """Metrics for sources a, b (methods, tiers) on one group: list of (feature, form, metric, value)."""
     (ma, ta), (mb, tb) = a, b
-    pick = lambda d: {k for k in d if group_of(k) == group or group == "all" and group_of(k) != "skip"}
+    pick = lambda d: {k for k in d if group == "all" or group_of(k) == group}
     na, nb = pick(ma), pick(mb)
     shared = na & nb
     out = [("methods", "set", "A", len(na)), ("methods", "set", "B", len(nb)), ("methods", "set", "shared", len(shared)),
@@ -452,8 +450,6 @@ if __name__ == "__main__":
     ap.add_argument("out", type=Path)
     ap.add_argument("--app", required=True, help="comma-separated class-name prefixes of the project, e.g. org.h2.")
     ap.add_argument("--name", default="app", help="project name for the report title")
-    ap.add_argument("--skip-classes", type=Path, help="file of class names to leave out (bytecode differs from DaCapo's)")
     args = ap.parse_args()
     APP = tuple(p.strip() for p in args.app.split(",") if p.strip())
-    SKIP = set(args.skip_classes.read_text().split()) if args.skip_classes else set()
     main(args.logdir, args.out, args.name)
