@@ -50,5 +50,9 @@ Eclipse JDT's performance tests).
 | biojava | BioJava | 7.0.2 + DaCapo's biojava.patch | JUnit, biojava-core + biojava-aa-prop | #47 |
 | h2 | H2 Database | 2.2.220 + DaCapo's h2.patch | JUnit, `TestAllJunit` (TestAll ci) in one JVM | #54 |
 
+Sizes not timed in CI: h2 vlarge needs a 26 GB heap (DaCapo's minimum is 20.6 GB), more than the 16 GB RAM of a
+standard GitHub runner; it can still be requested on a manual run. Sizes with long runs (batik large, h2 large)
+are timed in their own job with fewer rounds to stay under the 6-hour job limit.
+
 Criterion 4 was measured with the profile-invariance workflow (closed PR #44) in each subject PR's CI run; h2 measured
 0.99 of 1481 `org.h2.` methods locally.
