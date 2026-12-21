@@ -1,15 +1,15 @@
 """Time one workload size (SIZE) of an experiment with no archive (none), with the AppCDS archive of the classes one
-workload run loaded (base-jsa), and with the JSA created from the merged test profile (profile-jsa).
+workload run loaded (base-jsa), and with the same archive plus the merged test profile's training data
+(base-profile-jsa).
 Each run is a fresh JVM, like `time java ...`; the configurations run in random order each round.
 
 Usage: SIZE=small ROUNDS=30 python3 time_workload.py EXPERIMENT_DIR
 EXPERIMENT_DIR/workload.sh args SIZE prints the arguments of one run, one per line (class path, main class, its
 arguments); runs start in EXPERIMENT_DIR. Archives are read from EXPERIMENT_DIR/profiles, created as in
 .github/workflows/portable-profile.yml:
-  base.jsa              java -Xshare:dump -XX:+AOTClassLinking -XX:SharedClassListFile=<class list of one run>
-                             -XX:SharedArchiveFile=profiles/base.jsa -cp <workload.sh classpath>
-  portable-profile.jsa  java -Xshare:dump -XX:+AOTClassLinking -XX:PortableProfile=profiles/merged.profile
-                             -XX:SharedArchiveFile=profiles/portable-profile.jsa -cp <workload.sh classpath>
+  base.jsa          java -Xshare:dump -XX:+AOTClassLinking -XX:SharedClassListFile=<class list of one run>
+                         -XX:SharedArchiveFile=profiles/base.jsa -cp <workload.sh classpath>
+  base-profile.jsa  the same, plus -XX:PortableProfile=profiles/merged.profile
 Both run with AOTCache, which replays training data if the archive has any; AOTMode=on fails the run if the
 archive cannot be used. Each config runs only if its archive exists. ONLY: comma-separated config names or globs.
 JAVA: the java binary (default $JAVA_HOME/bin/java)."""
@@ -29,7 +29,7 @@ SIZE = os.environ.get("SIZE", "default")
 ROUNDS = int(os.environ.get("ROUNDS", "30"))
 APP = subprocess.run(["bash", ROOT / "workload.sh", "args", SIZE], capture_output=True, text=True, check=True).stdout.splitlines()
 JSA = lambda name: ["-XX:AOTMode=on", f"-XX:AOTCache={ROOT / 'profiles' / name}"]
-ARCHIVES = {"base-jsa": "base.jsa", "profile-jsa": "portable-profile.jsa"}
+ARCHIVES = {"base-jsa": "base.jsa", "base-profile-jsa": "base-profile.jsa"}
 CONFIGS = {"none": []} | {c: JSA(a) for c, a in ARCHIVES.items() if (ROOT / "profiles" / a).exists()}
 if os.environ.get("ONLY"):
     CONFIGS = {c: f for c, f in CONFIGS.items() if any(fnmatch.fnmatch(c, g) for g in os.environ["ONLY"].split(","))}
@@ -51,7 +51,7 @@ for rnd in range(ROUNDS + 1):  # round 0 warms the page cache and is discarded
     for c in random.sample(list(CONFIGS), len(CONFIGS)):
         real, cpu, out = run(CONFIGS[c])
         outputs.add("".join(sorted(out.splitlines(True))))  # worker threads may print in any order
-        print(f"round {rnd:2} {c:14} real {real:.3f}s  user+sys {cpu:.3f}s{'  (warm-up, discarded)' if not rnd else ''}", flush=True)
+        print(f"round {rnd:2} {c:16} real {real:.3f}s  user+sys {cpu:.3f}s{'  (warm-up, discarded)' if not rnd else ''}", flush=True)
         rows.append(f"{rnd},{c},{real:.4f},{cpu:.4f}")
         if rnd:
             results[c].append((real, cpu))
@@ -61,14 +61,14 @@ assert len(outputs) == 1, "configurations printed different results"
 
 for c, rs in results.items():
     real, cpu = zip(*rs)
-    print(f"{c:14} real {st.mean(real):.3f}s ± {st.stdev(real) if len(real) > 1 else 0:.3f}  median {st.median(real):.3f}s  "
+    print(f"{c:16} real {st.mean(real):.3f}s ± {st.stdev(real) if len(real) > 1 else 0:.3f}  median {st.median(real):.3f}s  "
           f"user+sys {st.mean(cpu):.3f}s  (n={len(rs)})")
 mean_real = {c: st.mean(r for r, _ in rs) for c, rs in results.items()}
-# (config, reference) pairs: each archive against none, and profile-jsa against base-jsa
+# (config, reference) pairs: each archive against none, and base-profile-jsa against base-jsa (the profile's effect)
 PAIRS = [(c, "none") for c in CONFIGS if c != "none" and "none" in CONFIGS]
-PAIRS += [("profile-jsa", "base-jsa")] if {"profile-jsa", "base-jsa"} <= CONFIGS.keys() else []
+PAIRS += [("base-profile-jsa", "base-jsa")] if {"base-profile-jsa", "base-jsa"} <= CONFIGS.keys() else []
 for c, ref in PAIRS:
-    print(f"speedup {c:14} vs {ref:12} (mean real, {ref} / {c}): {mean_real[ref] / mean_real[c]:.3f}x")
+    print(f"speedup {c:16} vs {ref:8} (mean real, {ref} / {c}): {mean_real[ref] / mean_real[c]:.3f}x")
 
 
 def paired(c, ref):
@@ -80,7 +80,7 @@ def paired(c, ref):
         p = f"{wilcoxon(a, b).pvalue:.3f}"
     except ImportError:
         p = "n/a (no scipy)"
-    print(f"paired {c:16} vs {ref:12} median {st.median(ratios):.3f}x  faster in {sum(r > 1 for r in ratios)}/{len(ratios)} rounds  "
+    print(f"paired  {c:16} vs {ref:8} median {st.median(ratios):.3f}x  faster in {sum(r > 1 for r in ratios)}/{len(ratios)} rounds  "
           f"Wilcoxon p={p}")
 
 

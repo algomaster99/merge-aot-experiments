@@ -1,10 +1,10 @@
 name: portable profile (reusable)
 
 # For one project: record its own test-suite profile on the portable-profile JDK, merge it
-# (portable-profile/merge_profiles.py), create a JSA with training data from it (profile-jsa) and, if base-jsa,
-# an AppCDS JSA from the class list of one workload run at base-jsa-size; then, per workload size, time the
-# workload in fresh JVMs with no archive and with each JSA (portable-profile/time_workload.py) and log where the
-# JIT effort goes (portable-profile/diag_workload.py).
+# (portable-profile/merge_profiles.py), take the class list of one workload run at base-jsa-size, and create from
+# it a JSA with the profile's training data (base-profile-jsa) and, if base-jsa, the same JSA without the profile
+# (base-jsa); then, per workload size, time the workload in fresh JVMs with no archive and with each JSA
+# (portable-profile/time_workload.py) and log where the JIT effort goes (portable-profile/diag_workload.py).
 #
 # The experiment directory provides:
 #   build.sh               builds what the workload runs and prepares its data; runs after the tests
@@ -41,11 +41,11 @@ on:
         type: string
         required: true
       base-jsa:
-        description: Also time an AppCDS JSA of the classes one workload run loads
+        description: Also time base-jsa, the class-list JSA without the profile
         type: boolean
         default: true
       base-jsa-size:
-        description: Workload size whose class list base-jsa is created from
+        description: Workload size whose class list base-jsa and base-profile-jsa are created from
         type: string
         default: default
       dacapo:
@@ -148,28 +148,28 @@ jobs:
         working-directory: ${{ inputs.experiment-dir }}
         run: bash build.sh
 
-      # The profile dump must log the training data it read: a dump that cannot read the
-      # profile still writes an archive, from the JDK's default class list.
-      - name: Create profile-jsa from the merged profile
+      # base-profile-jsa is base-jsa's class list plus the profile, so the two differ only in the profile's training
+      # data and the classes it adds. Its dump must log the facts it read: a dump that cannot read the profile
+      # still writes an archive.
+      - name: Create base-profile-jsa${{ inputs.base-jsa && ' and base-jsa' || '' }} from the class list of one ${{ inputs.base-jsa-size }} run
         working-directory: ${{ inputs.experiment-dir }}
         run: |
           set -o pipefail
           mkdir -p out
-          java -Xshare:dump -XX:+AOTClassLinking -XX:PortableProfile=profiles/merged.profile \
-            -XX:SharedArchiveFile=profiles/portable-profile.jsa -Xlog:aot -cp "$(bash workload.sh classpath)" \
-            | tee -a out/dump.log | grep "PortableProfile: .* facts"
-
-      - name: Create base-jsa from the class list of one ${{ inputs.base-jsa-size }} run
-        if: inputs.base-jsa
-        working-directory: ${{ inputs.experiment-dir }}
-        run: |
           mapfile -t app < <(bash workload.sh args "$BASE_SIZE")
           java -XX:DumpLoadedClassList="profiles/$BASE_SIZE.classlist" "${app[@]}" > /dev/null
-          java -Xshare:dump -XX:+AOTClassLinking -XX:SharedClassListFile="profiles/$BASE_SIZE.classlist" \
-            -XX:SharedArchiveFile=profiles/base.jsa -Xlog:aot -cp "$(bash workload.sh classpath)" >> out/dump.log
+          # dump ARCHIVE [FLAG...]: profiles/ARCHIVE from the class list, log in out/dump-ARCHIVE.log
+          dump() { local a=$1; shift
+                   java -Xshare:dump -XX:+AOTClassLinking -XX:SharedClassListFile="profiles/$BASE_SIZE.classlist" \
+                     -XX:SharedArchiveFile="profiles/$a" -Xlog:aot -cp "$(bash workload.sh classpath)" "$@" | tee "out/dump-$a.log"; }
+          dump base-profile.jsa -XX:PortableProfile=profiles/merged.profile | grep "PortableProfile: .* facts"
+          if ${{ inputs.base-jsa }}; then dump base.jsa > /dev/null; fi
+          { echo "### ${{ inputs.name }} archives ($SIZE job), class list of one $BASE_SIZE run: $(wc -l < "profiles/$BASE_SIZE.classlist") lines"
+            for f in out/dump-*.log; do a=${f#out/dump-}; echo "- ${a%.log}: $(grep -o 'Number of classes [0-9]*' "$f" | tail -1)"; done
+          } >> "$GITHUB_STEP_SUMMARY"
           ls -l profiles/*.jsa
 
-      - name: Time ${{ matrix.size }} (none${{ inputs.base-jsa && ', base-jsa' || '' }}, profile-jsa)
+      - name: Time ${{ matrix.size }} (none${{ inputs.base-jsa && ', base-jsa' || '' }}, base-profile-jsa)
         env:
           ROUNDS: ${{ inputs.rounds }}
         run: |
@@ -177,14 +177,15 @@ jobs:
           python3 -m pip install --quiet scipy  # Wilcoxon p-values
           python3 portable-profile/time_workload.py "$EXP" | tee "$EXP/out/timing-$SIZE.log"
           { echo "### ${{ inputs.name }} $SIZE, $ROUNDS rounds"
-            ${{ inputs.base-jsa }} && echo "base-jsa: class list of one $BASE_SIZE run"
+            echo "base-jsa and base-profile-jsa: class list of one $BASE_SIZE run"
             echo '```'; grep -E "^(speedup|paired) " "$EXP/out/timing-$SIZE.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       # Compile time and methods per tier (-XX:+CITime) and uncommon traps, 3 runs per config
       - name: Diagnose ${{ matrix.size }} (JIT time, compiles, traps)
         run: |
           set -o pipefail
-          python3 portable-profile/diag_workload.py "$EXP" none profile-jsa | tee "$EXP/out/diag-$SIZE.log"
+          configs="none $(test -f "$EXP/profiles/base.jsa" && echo base-jsa) base-profile-jsa"
+          python3 portable-profile/diag_workload.py "$EXP" $configs | tee "$EXP/out/diag-$SIZE.log"
           { echo "### ${{ inputs.name }} $SIZE diagnostics"; echo '```'; cat "$EXP/out/diag-$SIZE.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
