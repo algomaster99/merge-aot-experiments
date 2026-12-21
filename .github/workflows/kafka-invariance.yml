@@ -1,0 +1,50 @@
+name: kafka profile invariance
+
+# kafka 3.3.1's unit tests (fork algomaster99/kafka, branch dacapo-invariance: tag 3.3.1 + DaCapo's
+# kafka.patch + the method-data hook) vs DaCapo kafka small and default; see dacapo-invariance.yml.
+
+on:
+  pull_request:
+    paths:
+      - 'kafka-dacapo/**'
+      - '.github/workflows/kafka-invariance.yml'
+  workflow_dispatch:
+
+jobs:
+  invariance:
+    uses: ./.github/workflows/dacapo-invariance.yml
+    with:
+      name: kafka
+      experiment-dir: kafka-dacapo
+      submodule: kafka-dacapo/kafka
+      benchmarks: kafka
+      app-prefixes: kafka.,org.apache.kafka.
+      # Gradle 7.4.2 does not run on JDK 25; the hook points the test JVMs at $JAVA25.
+      build-java: '17'
+      setup: |
+        cd kafka && ./gradlew --no-daemon -q -PmaxParallelForks=1 \
+          :clients:testClasses :core:testClasses :trogdor:testClasses :server-common:testClasses
+      # One test JVM per module. The full suite needs far more than 6 h, so this records the tests of
+      # what the workload runs: producer, records, plaintext network, requests, admin client, broker
+      # log/produce path (no log cleaner), socket server, ZooKeeper client, topic command, Trogdor.
+      record-tests: |
+        rm -f kafka/*/build/method-data-*.log
+        (cd kafka && ./gradlew --no-daemon -q -Pmethod.data="$JAVA25" -PmaxParallelForks=1 -PmaxTestRetries=0 \
+          :clients:test --tests 'org.apache.kafka.clients.producer.*' --tests 'org.apache.kafka.common.record.*' \
+            --tests 'org.apache.kafka.common.network.SelectorTest' --tests 'org.apache.kafka.common.network.KafkaChannelTest' \
+            --tests 'org.apache.kafka.common.network.NetworkReceiveTest' --tests 'org.apache.kafka.common.requests.*' \
+            --tests 'org.apache.kafka.common.protocol.*' --tests 'org.apache.kafka.common.message.*' \
+            --tests 'org.apache.kafka.common.metrics.*' --tests 'org.apache.kafka.common.utils.*' \
+            --tests 'org.apache.kafka.clients.NetworkClientTest' \
+            --tests 'org.apache.kafka.clients.MetadataTest' --tests 'org.apache.kafka.clients.admin.KafkaAdminClientTest' \
+          :core:test --tests 'kafka.log.UnifiedLogTest' --tests 'kafka.log.LocalLogTest' --tests 'kafka.log.LogLoaderTest' \
+            --tests 'kafka.log.LogManagerTest' --tests 'kafka.log.LogSegmentTest' --tests 'kafka.log.LogSegmentsTest' \
+            --tests 'kafka.log.LogValidatorTest' --tests 'kafka.log.OffsetIndexTest' --tests 'kafka.log.TimeIndexTest' \
+            --tests 'kafka.log.ProducerStateManagerTest' --tests 'kafka.log.LogConfigTest' \
+            --tests 'kafka.log.BrokerCompressionTest' --tests 'kafka.cluster.PartitionTest' \
+            --tests 'kafka.server.ReplicaManagerTest' --tests 'kafka.server.KafkaApisTest' \
+            --tests 'kafka.server.ProduceRequestTest' --tests 'kafka.network.SocketServerTest' --tests 'kafka.zk.KafkaZkClientTest' \
+            --tests 'kafka.api.PlaintextProducerSendTest' --tests 'kafka.admin.TopicCommandTest' \
+            --tests 'kafka.admin.TopicCommandIntegrationTest' \
+          :trogdor:test :server-common:test)
+        for m in clients core trogdor server-common; do cp kafka/$m/build/method-data-test.log out/logs/tests-$RUN/$m.log; done
