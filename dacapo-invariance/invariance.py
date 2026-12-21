@@ -13,6 +13,7 @@ from collections import Counter
 from pathlib import Path
 
 APP = ("",)  # class-name prefixes of the project under test; set from --app
+SKIP = set()  # classes whose bytecode differs from DaCapo's (bytecode_check.py); set from --skip-classes
 
 COMPILE = re.compile(r"^\s*\d+\s+\d+ ([ %sbn!]{5}) +([0-4]) +(\S+::\S+)")
 DATA = re.compile(r"^\s*(?:\d+\s+)?bci:\s*(\d+)\s+(\w+Data)\s*(.*)$")
@@ -147,7 +148,8 @@ def calls(e):
 
 
 def group_of(name):
-    return "app" if name.split()[-1].startswith(APP) else "other"  # skip "static "/"final " prefixes
+    n = name.split()[-1]  # skip "static "/"final " prefixes
+    return "skip" if n.split("::")[0] in SKIP else "app" if n.startswith(APP) else "other"
 
 
 def receiver_decision(e):
@@ -167,7 +169,7 @@ def receiver_decision(e):
 def compare(a, b, group):
     """Metrics for sources a, b (methods, tiers) on one group: list of (feature, form, metric, value)."""
     (ma, ta), (mb, tb) = a, b
-    pick = lambda d: {k for k in d if group == "all" or group_of(k) == group}
+    pick = lambda d: {k for k in d if group_of(k) == group or group == "all" and group_of(k) != "skip"}
     na, nb = pick(ma), pick(mb)
     shared = na & nb
     out = [("methods", "set", "A", len(na)), ("methods", "set", "B", len(nb)), ("methods", "set", "shared", len(shared)),
@@ -358,6 +360,32 @@ TABLE = [  # (label, feature, form, metric, meaning); every value is 1 when the 
     ("loop trips", "loop", "ratio", "trips_per_entry_within_2x", "backedges per entry within 2x, methods looping in both"),
     ("traps", "trap", "state", "jaccard", "trapped in both / in either"),
 ]
+PM, PC = "PrintMethodData", "PrintCompilation"
+SOURCE = {  # where each metric's input comes from: HotSpot flag, then the MethodData field it prints
+    "methods covered": f"{PM}: methods that have a MethodData",
+    "method hot order": f"{PM}: invocation_counter + backedge_counter",
+    "method counts": f"{PM}: invocation_counter + backedge_counter",
+    "top tier": f"{PC}: highest tier per method",
+    "C2 set": f"{PC}: methods compiled at tier 4",
+    "branch direction": f"{PM}: BranchData taken / not taken",
+    "branch taken %": f"{PM}: BranchData taken / not taken",
+    "branch counts": f"{PM}: BranchData taken + not taken",
+    "switch cases": f"{PM}: MultiBranchData case counts",
+    "switch top case": f"{PM}: MultiBranchData case counts",
+    "receiver classes": f"{PM}: ReceiverTypeData / VirtualCallData receiver rows",
+    "receiver shape": f"{PM}: receiver rows + overflow count",
+    "receiver C2 choice": f"{PM}: receiver rows + overflow count",
+    "call receivers": f"{PM}: VirtualCallData receiver rows",
+    "call C2 choice": f"{PM}: VirtualCallData receiver rows + overflow count",
+    "type-check classes": f"{PM}: ReceiverTypeData receiver rows",
+    "type-check C2 choice": f"{PM}: ReceiverTypeData receiver rows + overflow count",
+    "call counts": f"{PM}: CounterData / VirtualCallData count",
+    "calls per entry": f"{PM}: call count / invocation_counter",
+    "null seen": f"{PM}: BitData / ReceiverTypeData flags, null_seen bit",
+    "has loop": f"{PM}: backedge_counter",
+    "loop trips": f"{PM}: backedge_counter / invocation_counter",
+    "traps": f"{PM}: ProfileData trap(...) state",
+}
 N = {f: (f, "set", "shared_executed") for f in  # the count each feature's share is taken over
      ("branch", "switch", "receiver", "call_receiver", "type_check", "call", "null_seen", "trap", "tier")}
 SHORT = {"tests": "T", "small": "S", "default": "D", "large": "L", "vlarge": "V"}
@@ -406,10 +434,10 @@ def render(name, sources, rows, pairs, rec, mixed):
             off = [tag(a, b) for (a, b), v in zip(cross, cv) if ok(v) and v < base - TOL]
             verdict = "–" if math.isnan(base) else f"varies ({', '.join(off)})" if off else "same"
             n = [val.get((a, b, g, *N.get(key[0], ("methods", "set", "shared")))) for a, b in cross]
-            body.append([label, f"{base:.2f}", *(f"{v:.2f} ({k})" if ok(v) else "–" for v, k in zip(cv, n)), verdict, meaning])
+            body.append([label, f"{base:.2f}", *(f"{v:.2f} ({k})" if ok(v) else "–" for v, k in zip(cv, n)), verdict, SOURCE[label], meaning])
         title = f"{name} methods ({', '.join(APP)})" if g == "app" else "other methods (JDK, dependencies, tests, harness)"
         out += ["", f"## {title}", ""]
-        out += md_table(["metric", "same source twice", *(tag(a, b) for a, b in cross), "varies?", "meaning"], body)
+        out += md_table(["metric", "same source twice", *(tag(a, b) for a, b in cross), "varies?", "source (-XX:+ flag: field)", "meaning"], body)
     if rec or mixed:
         out += ["", "## Only in the tests (at sites every workload ran)", "",
                 f"{len(mixed)} branches go both ways only in the tests; {len({r[2] for r in rec})} receiver classes "
@@ -424,6 +452,8 @@ if __name__ == "__main__":
     ap.add_argument("out", type=Path)
     ap.add_argument("--app", required=True, help="comma-separated class-name prefixes of the project, e.g. org.h2.")
     ap.add_argument("--name", default="app", help="project name for the report title")
+    ap.add_argument("--skip-classes", type=Path, help="file of class names to leave out (bytecode differs from DaCapo's)")
     args = ap.parse_args()
     APP = tuple(p.strip() for p in args.app.split(",") if p.strip())
+    SKIP = set(args.skip_classes.read_text().split()) if args.skip_classes else set()
     main(args.logdir, args.out, args.name)

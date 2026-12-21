@@ -49,6 +49,12 @@ on:
         description: Extra JVM options for the DaCapo runs
         type: string
         default: ''
+      bytecode-check:
+        description: >-
+          Lines "<classes dir or jar, relative to experiment-dir> <DaCapo jar, relative to its jar/ dir> [<class-file prefixes>]".
+          Classes whose bytecode differs from DaCapo's are left out of the comparison (profiles are keyed by bytecode index).
+        type: string
+        default: ''
       fetch-args:
         description: Extra fetch_dacapo.py options, e.g. --exclude 'dat/lusearch/index-enwiki/*'
         type: string
@@ -148,16 +154,31 @@ jobs:
             done
           done
 
+      - name: Check bytecode against DaCapo's jars
+        if: inputs.bytecode-check != ''
+        working-directory: ${{ inputs.experiment-dir }}
+        env:
+          CHECKS: ${{ inputs.bytecode-check }}
+        run: |
+          mkdir -p out/invariance
+          echo "### Bytecode of the tested classes vs DaCapo's jars" | tee out/invariance/bytecode.md >> "$GITHUB_STEP_SUMMARY"
+          while read -r ours jar prefix; do
+            [ -n "$ours" ] || continue
+            python3 ../dacapo-invariance/bytecode_check.py "$ours" "$RUNNER_TEMP/dacapo/dacapo-23.11-MR2-chopin/jar/$jar" \
+              --prefix "$prefix" --javap "$JAVA25/bin/javap" --diff out/skip-classes.txt | tee -a out/invariance/bytecode.md >> "$GITHUB_STEP_SUMMARY"
+          done <<< "$CHECKS"
+
       - name: Compare (invariance.py)
         working-directory: ${{ inputs.experiment-dir }}
         run: |
+          skip=(); [ -s out/skip-classes.txt ] && skip=(--skip-classes out/skip-classes.txt)
           for b in ${{ inputs.benchmarks }}; do
             mkdir -p out/compare/$b
             ln -sfn ../../logs/tests-1 out/compare/$b/tests-1
             ln -sfn ../../logs/tests-2 out/compare/$b/tests-2
             for s in out/logs/$b/*/; do ln -sfn "../../logs/$b/$(basename $s)" out/compare/$b/; done
             python3 ../dacapo-invariance/invariance.py out/compare/$b out/invariance/$b \
-              --app "${{ inputs.app-prefixes }}" --name "${{ inputs.name }} ($b)" > /dev/null
+              --app "${{ inputs.app-prefixes }}" --name "${{ inputs.name }} ($b)" "${skip[@]}" > /dev/null
             cat out/invariance/$b/report.md >> "$GITHUB_STEP_SUMMARY"
           done
 
