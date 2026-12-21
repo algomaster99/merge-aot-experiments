@@ -1,0 +1,31 @@
+name: pmd profile invariance
+
+# pmd 6.55.0's unit tests (fork algomaster99/pmd, branch dacapo-invariance: pmd_releases/6.55.0 + DaCapo's
+# pmd.patch + the method-data profile) vs DaCapo pmd small and default; see dacapo-invariance.yml.
+
+on:
+  pull_request:
+    paths:
+      - 'pmd-dacapo/**'
+      - '.github/workflows/pmd-invariance.yml'
+  workflow_dispatch:
+
+jobs:
+  invariance:
+    uses: ./.github/workflows/dacapo-invariance.yml
+    with:
+      name: pmd
+      experiment-dir: pmd-dacapo
+      submodule: pmd-dacapo/pmd
+      benchmarks: pmd
+      app-prefixes: net.sourceforge.pmd.
+      # Maven runs on 17 (pmd-lang-test's Kotlin build fails on 25); the test JVMs run on $JAVA25 via -Djvm.
+      build-java: '17'
+      # The workload runs pmd-core + pmd-java; verify (not test) so pmd-test gets the shaded jaxen.
+      # One test JVM per module with tests: pmd-core, pmd-test-schema, pmd-test, pmd-java.
+      record-tests: |
+        (cd pmd && mvn -B -q --no-transfer-progress clean verify -P method-data -pl pmd-java -am -Djvm=$JAVA25/bin/java \
+          -Dpmd.skip -Dcpd.skip -Djapicmp.skip -Danimal.sniffer.skip -Dmaven.javadoc.skip -Ddokka.skip -Dmaven.source.skip)
+        for f in pmd/*/target/method-data.log; do m=${f#pmd/}; cp "$f" out/logs/tests-$RUN/${m%%/*}.log; done
+      # The large size's input is not needed.
+      fetch-args: --exclude 'dat/pmd/eclipse/*'
