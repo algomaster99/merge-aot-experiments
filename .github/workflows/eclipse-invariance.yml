@@ -1,0 +1,24 @@
+name: eclipse profile invariance
+
+# JDT core's own test suites from Eclipse R-4.27-202303020300 (the SDK build DaCapo eclipse runs; prebuilt, so no
+# submodule: eclipse-dacapo/record-tests.sh downloads them) vs DaCapo eclipse small and default; see dacapo-invariance.yml.
+
+on:
+  pull_request:
+    paths:
+      - 'eclipse-dacapo/**'
+      - '.github/workflows/eclipse-invariance.yml'
+  workflow_dispatch:
+
+jobs:
+  invariance:
+    uses: ./.github/workflows/dacapo-invariance.yml
+    with:
+      name: eclipse
+      experiment-dir: eclipse-dacapo
+      benchmarks: eclipse
+      app-prefixes: org.eclipse.jdt.
+      # One test JVM per suite: builder, compiler parser + regression, model, DOM, formatter.
+      record-tests: |
+        bash record-tests.sh "$RUNNER_TEMP/eclipse-downloads" "$RUNNER_TEMP/eclipse-work" out/logs/tests-$RUN
+      fetch-args: --exclude 'dat/eclipse/full-source-R3_0-large.zip'
