@@ -1,5 +1,5 @@
 """Time a DaCapo zxing workload (SIZE) with the JDK's default CDS archive, with an AppCDS archive of the
-classes the small workload loaded (base-jsa), and with the JSA created from the merged portable test
+classes the default workload loaded (base-jsa), and with the JSA created from the merged portable test
 profile (profile-jsa).
 Each run is a fresh JVM, like `time java ...`; the configurations run in random
 order each round because the laptop throttles."""
@@ -21,9 +21,9 @@ SIZE = os.environ.get("SIZE", "default")  # the CI workflow sets SIZE and ROUNDS
 # DaCapo's harness (org.dacapo.harness.Zxing) only calls CommandLineRunner.main with these arguments.
 APP = ["-jar", str(JAR), "--recursive", "--brief", "--try_harder", str(SIZES[SIZE])]
 # Archives, created with the same command apart from what lists the classes:
-#   base.jsa              java -Xshare:dump -XX:+AOTClassLinking -XX:SharedClassListFile=profiles/small.classlist
+#   base.jsa              java -Xshare:dump -XX:+AOTClassLinking -XX:SharedClassListFile=profiles/default.classlist
 #                              -XX:SharedArchiveFile=profiles/base.jsa -cp <JAR>
-#                         where the class list is from one run of small: java -XX:DumpLoadedClassList=profiles/small.classlist <APP>
+#                         where the class list is from one run of default: java -XX:DumpLoadedClassList=profiles/default.classlist <APP>
 #   portable-profile.jsa  java -Xshare:dump -XX:+AOTClassLinking -XX:PortableProfile=profiles/merged-zxing.profile
 #                              -XX:SharedArchiveFile=profiles/portable-profile.jsa -cp <JAR>
 # Both run with AOTCache, which replays training data if the archive has any; AOTMode=on fails the run

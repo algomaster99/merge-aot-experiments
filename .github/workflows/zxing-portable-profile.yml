@@ -2,7 +2,7 @@ name: zxing portable profile
 
 # For each DaCapo zxing size: record zxing's own test-suite profile, merge it
 # (zxing-experiment/merge_profiles.py), create a JSA with training data from
-# it (branch directions and null_seen as MethodData) and an AppCDS JSA from the class list of one small run (base-jsa), then
+# it (branch directions and null_seen as MethodData) and an AppCDS JSA from the class list of one default run (base-jsa), then
 # time the workload in fresh JVMs with no archive and with each JSA
 # (time_zxing.py), and log where the JIT effort goes (diag_zxing.py).
 
@@ -97,7 +97,7 @@ jobs:
 
       # The profile dump must log the training data it read: a dump that cannot read the
       # profile still writes an archive, from the JDK's default class list.
-      - name: Create JSAs from the profile and the small class list
+      - name: Create JSAs from the profile and the default class list
         working-directory: zxing-experiment
         run: |
           set -o pipefail
@@ -105,10 +105,10 @@ jobs:
           java -Xshare:dump -XX:+AOTClassLinking -XX:PortableProfile=profiles/merged-zxing.profile \
             -XX:SharedArchiveFile=profiles/portable-profile.jsa -Xlog:aot \
             -cp zxing/javase/target/javase-3.5.2-jar-with-dependencies.jar | tee -a out/dump.log | grep "PortableProfile: .* facts"
-          # base-jsa: classes loaded by one run of small, at both sizes
-          java -XX:DumpLoadedClassList=profiles/small.classlist \
-            -jar zxing/javase/target/javase-3.5.2-jar-with-dependencies.jar --recursive --brief --try_harder dat/zxing/benchmark > /dev/null
-          java -Xshare:dump -XX:+AOTClassLinking -XX:SharedClassListFile=profiles/small.classlist \
+          # base-jsa: classes loaded by one run of default, at both sizes
+          java -XX:DumpLoadedClassList=profiles/default.classlist \
+            -jar zxing/javase/target/javase-3.5.2-jar-with-dependencies.jar --recursive --brief --try_harder dat/zxing > /dev/null
+          java -Xshare:dump -XX:+AOTClassLinking -XX:SharedClassListFile=profiles/default.classlist \
             -XX:SharedArchiveFile=profiles/base.jsa -Xlog:aot -cp zxing/javase/target/javase-3.5.2-jar-with-dependencies.jar >> out/dump.log
           ls -l profiles/*.jsa
 
@@ -140,7 +140,7 @@ jobs:
           path: |
             zxing-experiment/out/
             zxing-experiment/profiles/merged-zxing.profile
-            zxing-experiment/profiles/small.classlist
+            zxing-experiment/profiles/default.classlist
             zxing-experiment/profiles/merged-zxing-nojdk.profile
             zxing-experiment/zxing/core/target/portable.profile
             zxing-experiment/zxing/javase/target/portable.profile
