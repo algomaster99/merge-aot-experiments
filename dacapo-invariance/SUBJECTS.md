@@ -49,5 +49,6 @@ Eclipse JDT's performance tests).
 | fop | Apache FOP | 2.8 + DaCapo's fop.patch | JUnit, fop-events + fop-core | #45 |
 | batik | Apache Batik | 1.16 | JUnit, batik-util + batik-test-old (regard.xml suites) | #46 |
 | biojava | BioJava | 7.0.2 + DaCapo's biojava.patch | JUnit, biojava-core + biojava-aa-prop | #47 |
+| h2 | H2 Database | 2.2.220 + DaCapo's h2.patch | JUnit, `TestAllJunit` (TestAll ci) in one JVM | #54 |
 
-Criterion 4 is checked by each PR's CI report ("Inclusion" line). h2 is being set up.
+Criterion 4 is checked by each PR's CI report ("Inclusion" line); h2 measured 0.99 of 1481 `org.h2.` methods locally.
