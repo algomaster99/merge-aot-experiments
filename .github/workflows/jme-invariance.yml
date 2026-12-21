@@ -1,0 +1,32 @@
+name: jme profile invariance
+
+# jMonkeyEngine's unit tests (fork algomaster99/jmonkeyengine, branch dacapo-invariance: 8ab3d24e + DaCapo's
+# jme.patch + the method-data hook) vs DaCapo jme small and default; see dacapo-invariance.yml.
+
+on:
+  pull_request:
+    paths:
+      - 'jme-dacapo/**'
+      - '.github/workflows/jme-invariance.yml'
+  workflow_dispatch:
+
+jobs:
+  invariance:
+    uses: ./.github/workflows/dacapo-invariance.yml
+    with:
+      name: jme
+      experiment-dir: jme-dacapo
+      submodule: jme-dacapo/jme
+      benchmarks: jme
+      app-prefixes: com.jme3.
+      # Gradle 6.9.2 does not run on JDK 25; the hook points the test JVMs at $JAVA25.
+      build-java: '11'
+      setup: |
+        cd jme && ./gradlew --no-daemon -q \
+          :jme3-core:testClasses :jme3-effects:testClasses :jme3-plugins:testClasses :jme3-terrain:testClasses
+      # One test JVM per module; these four modules hold the whole unit-test suite.
+      record-tests: |
+        rm -f jme/*/build/method-data.log
+        (cd jme && ./gradlew --no-daemon -q --continue -Pmethod.data="$JAVA25" \
+          :jme3-core:test :jme3-effects:test :jme3-plugins:test :jme3-terrain:test)
+        for m in core effects plugins terrain; do cp jme/jme3-$m/build/method-data.log out/logs/tests-$RUN/jme3-$m.log; done
