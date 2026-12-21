@@ -31,6 +31,7 @@ Eclipse JDT's performance tests).
 | sunflow | Sunflow 0.07.2 | 1, 3 | No unit tests. The only test class, `org.sunflow.system.BenchmarkTest`, is the rendering benchmark the workload runs. |
 | avrora | Avrora cvs-20131011 (git import 33d/avrora `2d3eb25`) | 1, 4 | Its own regression suites (interpreter, probes, disassembler, interrupts, timers, jintgen `.tst` files) and JUnit tests run 0.31 of the 649 avrora methods with MethodData in DaCapo avrora default. None of the sensor-network simulation the workload runs is covered: `avrora.sim.radio` 0 of 62, `avrora.sim.platform` 0 of 47, `avrora.sim.mcu` 19 of 78. Measured locally on JDK 25, 2026-12-21; recording script on fork algomaster99/avrora branch `dacapo-invariance`. |
 | graphchi | graphchi-java 0.2.2 (`e5136d5`) | 1, 4 | Its 30 JUnit tests (vertex and data-converter classes) run 15 of the 40 `edu.cmu.graphchi.` methods with MethodData in DaCapo graphchi default (0.38; small: 15 of 32). Measured locally on JDK 25 against DaCapo's graphchi jar, 2026-12-21. |
+| pmd | PMD 6.55.0 | 2 | Cannot be built with everything on JDK 25: `pmd-core` compiles with `<release>7</release>`, and JDK 25's javac rejects it ("release version 7 not supported", minimum 8). Overriding `-Djava.version=8` is stopped by the Maven enforcer (`enforce-versions`). Earlier CI (run 50834199168) built it on JDK 17 instead, which breaks the same-bytecode rule. |
 | eclipse | Eclipse JDT 4.27 | 1 | Built with Tycho; the tests ship as prebuilt test bundles. Set up as draft PR #52. |
 | jme | jMonkeyEngine 3 | 1 | Gradle build. Set up as draft PR #49. |
 | jython | Jython 2.7.3 | 1 | Ant build. |
@@ -48,6 +49,5 @@ Eclipse JDT's performance tests).
 | fop | Apache FOP | 2.8 + DaCapo's fop.patch | JUnit, fop-events + fop-core | #45 |
 | batik | Apache Batik | 1.16 | JUnit, batik-util + batik-test-old (regard.xml suites) | #46 |
 | biojava | BioJava | 7.0.2 + DaCapo's biojava.patch | JUnit, biojava-core + biojava-aa-prop | #47 |
-| pmd | PMD | 6.55.0 + DaCapo's pmd.patch | JUnit, pmd-core + pmd-java (+ pmd-test, pmd-test-schema) | #48 |
 
 Criterion 4 is checked by each PR's CI report ("Inclusion" line). h2 is being set up.
