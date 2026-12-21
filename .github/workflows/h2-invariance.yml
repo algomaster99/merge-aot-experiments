@@ -1,0 +1,30 @@
+name: h2 profile invariance
+
+# h2 2.2.220's unit tests (fork algomaster99/h2database, branch dacapo-invariance: version-2.2.220 + DaCapo's
+# h2.patch + the method-data profile) vs DaCapo h2 small and default; see dacapo-invariance.yml.
+
+on:
+  pull_request:
+    paths:
+      - 'h2-dacapo/**'
+      - '.github/workflows/h2-invariance.yml'
+  workflow_dispatch:
+
+jobs:
+  invariance:
+    uses: ./.github/workflows/dacapo-invariance.yml
+    with:
+      name: h2
+      experiment-dir: h2-dacapo
+      submodule: h2-dacapo/h2database
+      benchmarks: h2
+      app-prefixes: org.h2.
+      # One test JVM: surefire runs org.h2.test.TestAllJunit (TestAll ci, as build.sh testCI).
+      record-tests: |
+        (cd h2database/h2 && mvn -B -q --no-transfer-progress clean test -P method-data)
+        cp h2database/h2/target/method-data.log out/logs/tests-$RUN/h2.log
+      # The workload runs the classes the tests ran (JDK 25), not DaCapo's JDK 8 build; derby jars stay.
+      replace-jars: |
+        lib/h2/h2-2.2.220.jar h2database/h2/target/classes
+      bytecode-check: |
+        h2database/h2/target/classes lib/h2/h2-2.2.220.jar org/h2/
