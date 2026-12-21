@@ -1,0 +1,28 @@
+name: batik profile invariance
+
+# batik 1.16's unit tests (fork algomaster99/xmlgraphics-batik, branch dacapo-invariance: batik-1_16 + the
+# method-data profile; DaCapo has no batik patch) vs DaCapo batik small and default; see dacapo-invariance.yml.
+
+on:
+  pull_request:
+    paths:
+      - 'batik-dacapo/**'
+      - '.github/workflows/batik-invariance.yml'
+  workflow_dispatch:
+
+jobs:
+  invariance:
+    uses: ./.github/workflows/dacapo-invariance.yml
+    with:
+      name: batik
+      experiment-dir: batik-dacapo
+      submodule: batik-dacapo/batik
+      benchmarks: batik
+      app-prefixes: org.apache.batik.
+      # The Swing tests wait without a timeout if no JFrame can open, so give them a display.
+      setup: command -v xvfb-run || { sudo apt-get update -q && sudo apt-get install -y -q xvfb; }
+      # One test JVM per module: batik-util and batik-test-old (the regard.xml suites); reset test outputs first.
+      record-tests: |
+        git -C batik clean -fdxq
+        (cd batik && xvfb-run -a mvn -B -q --no-transfer-progress clean test -P method-data -pl batik-test-old -am)
+        for m in batik-util batik-test-old; do cp batik/$m/target/method-data.log out/logs/tests-$RUN/$m.log; done
