@@ -23,3 +23,8 @@ jobs:
       record-tests: |
         (cd fop && mvn -B -q --no-transfer-progress clean test -P method-data -pl fop-core -am)
         for m in fop-events fop-core; do cp fop/$m/target/method-data.log out/logs/tests-$RUN/$m.log; done
+      # The workload runs the classes the tests ran (JDK 25), not DaCapo's JDK 8 build.
+      replace-jars: |
+        fop/fop.jar fop/fop-core/target/classes fop/fop-events/target/classes fop/fop-util/target/classes
+      bytecode-check: |
+        fop/fop-core/target/classes fop/fop.jar
