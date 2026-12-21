@@ -1,0 +1,25 @@
+name: fop profile invariance
+
+# fop 2.8's unit tests (fork algomaster99/xmlgraphics-fop, branch dacapo-invariance: fop-2_8 + DaCapo's
+# fop.patch + the method-data profile) vs DaCapo fop small and default; see dacapo-invariance.yml.
+
+on:
+  pull_request:
+    paths:
+      - 'fop-dacapo/**'
+      - '.github/workflows/fop-invariance.yml'
+  workflow_dispatch:
+
+jobs:
+  invariance:
+    uses: ./.github/workflows/dacapo-invariance.yml
+    with:
+      name: fop
+      experiment-dir: fop-dacapo
+      submodule: fop-dacapo/fop
+      benchmarks: fop
+      app-prefixes: org.apache.fop.
+      # One test JVM per module: fop-events and fop-core.
+      record-tests: |
+        (cd fop && mvn -B -q --no-transfer-progress clean test -P method-data -pl fop-core -am)
+        for m in fop-events fop-core; do cp fop/$m/target/method-data.log out/logs/tests-$RUN/$m.log; done
