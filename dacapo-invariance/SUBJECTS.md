@@ -22,12 +22,17 @@ Eclipse JDT's performance tests).
 | tradesoap | DayTrader svn-1904225 on WildFly 26.1.3 | 1 | Same as tradebeans. |
 | h2o | h2o-3 3.42.0.2 | 1 | h2o refuses Java > 17 ("Only Java versions 8-17 are supported"); it runs only with its override `-Dsys.ai.h2o.debug.allowJavaVersions=25`. |
 | sunflow | Sunflow 0.07.2 | 2 | No unit tests. The only test class, `org.sunflow.system.BenchmarkTest`, is the rendering benchmark the workload runs. |
+| graphchi | graphchi-java 0.2.2 (`e5136d5`) | 3 | Its 30 JUnit tests (vertex and data-converter classes) run 15 of the 40 `edu.cmu.graphchi.` methods with MethodData in DaCapo graphchi default (0.38; small: 15 of 32). Measured locally on JDK 25 against DaCapo's graphchi jar, 2026-12-21. |
 
 ## Included
 
 | benchmark(s) | project | version (DaCapo) | tests | PR |
 |---|---|---|---|---|
 | zxing | zxing | 3.5.2, `e86cde8` | JUnit, `core` + `javase` | #43 |
+| fop | Apache FOP | 2.8 + DaCapo's fop.patch | JUnit, fop-events + fop-core | #45 |
+| batik | Apache Batik | 1.16 | JUnit, batik-util + batik-test-old (regard.xml suites) | #46 |
+| biojava | BioJava | 7.0.2 + DaCapo's biojava.patch | JUnit, biojava-core + biojava-aa-prop | #47 |
+| pmd | PMD | 6.55.0 + DaCapo's pmd.patch | JUnit, pmd-core + pmd-java (+ pmd-test, pmd-test-schema) | #48 |
 
-Other candidates are being set up: avrora, batik, biojava, eclipse, fop, graphchi, h2, jme, jython, kafka,
-luindex + lusearch (Lucene 9.7.0), pmd, spring, tomcat and xalan.
+Criterion 3 is checked by each PR's CI report ("Inclusion" line). Other candidates are being set up: avrora, eclipse,
+h2, jme, jython, kafka, luindex + lusearch (Lucene 9.7.0), spring, tomcat and xalan.
