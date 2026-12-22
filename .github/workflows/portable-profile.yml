@@ -12,7 +12,8 @@ name: portable profile (reusable)
 #   test-jsa           the tests, the same list for every size            -
 #   test-profile-jsa   the same                                           the tests' profile, for the listed classes
 # The tests' list is not filtered by name: the dump skips each class that is not on the workload's class path.
-# Call it once per run: the profile artifact is named after the project.
+# With stock-jdk, everything runs on Temurin 25 instead: no profile is recorded, so configs must not name a -profile-jsa.
+# Call it once per run and project: the profile artifact is named after the project.
 #
 # The experiment directory provides:
 #   build.sh               compiles the project and builds what the workload runs, and prepares its data
@@ -76,6 +77,10 @@ on:
         description: Space-separated SIZE=ROUNDS overrides of rounds for long sizes, e.g. "large=5"
         type: string
         default: ''
+      stock-jdk:
+        description: Record, dump and time on stock Temurin 25 instead of the portable-profile JDK
+        type: boolean
+        default: false
       jdk-url:
         description: The portable-profile JDK
         type: string
@@ -108,10 +113,19 @@ jobs:
           git config --global url."https://github.com/".insteadOf "git@github.com:"
           git submodule update --init -- "${{ inputs.submodule }}"
 
+      - name: Set up stock JDK
+        if: inputs.stock-jdk
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+
       - name: Download portable-profile JDK
+        if: ${{ !inputs.stock-jdk }}
         run: curl -fsSL -o jdk-portable.tar.gz "${{ inputs.jdk-url }}"
 
       - name: Set up portable-profile JDK
+        if: ${{ !inputs.stock-jdk }}
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: jdkfile
@@ -119,6 +133,7 @@ jobs:
           jdkFile: jdk-portable.tar.gz
 
       - name: Check the JDK records and reads profiles
+        if: ${{ !inputs.stock-jdk }}
         run: test "$(java -XX:+PrintFlagsFinal -version | grep -cE ' PortableProfile(Output)? ')" -eq 2
 
       - name: Cache Maven dependencies
@@ -137,11 +152,14 @@ jobs:
           # fork's Maven profile, the class-list flag comes from here.
           mkdir -p "$GITHUB_WORKSPACE/$EXP/profiles/recorded"
           export JAVA_TOOL_OPTIONS="-XX:DumpLoadedClassList=$GITHUB_WORKSPACE/$EXP/profiles/recorded/%p.classlist"
+          # A stock JDK does not know the fork's -XX:PortableProfileOutput.
+          if ${{ inputs.stock-jdk }}; then JAVA_TOOL_OPTIONS+=" -XX:+IgnoreUnrecognizedVMOptions"; fi
           ${{ inputs.record-command }}
           unset JAVA_TOOL_OPTIONS
-          for m in ${{ inputs.modules }}; do ls -l "$m/target/portable.profile"; done
+          if ! ${{ inputs.stock-jdk }}; then for m in ${{ inputs.modules }}; do ls -l "$m/target/portable.profile"; done; fi
 
       - name: Merge profiles (project + JDK classes)
+        if: ${{ !inputs.stock-jdk }}
         run: |
           targets=$(for m in ${{ inputs.modules }}; do echo "${{ inputs.submodule }}/$m/target"; done)
           python3 portable-profile/merge_profiles.py --jdk "$JAVA_HOME" --out "$EXP/profiles/merged.profile" $targets
@@ -184,10 +202,19 @@ jobs:
           git config --global url."https://github.com/".insteadOf "git@github.com:"
           git submodule update --init -- "${{ inputs.submodule }}"
 
+      - name: Set up stock JDK
+        if: inputs.stock-jdk
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+
       - name: Download portable-profile JDK
+        if: ${{ !inputs.stock-jdk }}
         run: curl -fsSL -o jdk-portable.tar.gz "${{ inputs.jdk-url }}"
 
       - name: Set up portable-profile JDK
+        if: ${{ !inputs.stock-jdk }}
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: jdkfile
@@ -195,6 +222,7 @@ jobs:
           jdkFile: jdk-portable.tar.gz
 
       - name: Check the JDK records and reads profiles
+        if: ${{ !inputs.stock-jdk }}
         run: test "$(java -XX:+PrintFlagsFinal -version | grep -cE ' PortableProfile(Output)? ')" -eq 2
 
       - name: Cache Maven dependencies
@@ -259,6 +287,7 @@ jobs:
           fi
           archives test test.classlist
           { echo "### ${{ inputs.name }} archives ($SIZE job)"
+            java -version 2>&1 | sed -n 2p
             echo "base: class list of one $BASE_SIZE run; test: class list of the tests"
             if [ -f out/filter.log ]; then sed 's|^profiles/||' out/filter.log; fi
             echo; echo "| archive | MB | classes skipped, not on the class path | platform-loader classes | app-loader classes | MethodTrainingData |"

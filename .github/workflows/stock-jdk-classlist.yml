@@ -1,0 +1,92 @@
+name: stock JDK class lists
+
+# Can a class list recorded from a project's own tests (test-jsa) replace one recorded from the workload (base-jsa)?
+# Every step runs on stock Temurin 25: no portable profile and no modified JVM. 30 rounds, 5 for batik and h2 large.
+# The project directories are copies of those in the portable-profile PRs of the five subjects.
+
+on:
+  pull_request:
+    paths:
+      - '*-dacapo/**'
+      - 'zxing-experiment/**'
+      - 'portable-profile/**'
+      - '.github/workflows/stock-jdk-classlist.yml'
+      - '.github/workflows/portable-profile.yml'
+  workflow_dispatch:
+
+jobs:
+  zxing:
+    uses: ./.github/workflows/portable-profile.yml
+    with:
+      name: zxing
+      experiment-dir: zxing-experiment
+      submodule: zxing-experiment/zxing
+      modules: core javase
+      sizes: small default
+      stock-jdk: true
+      configs: none base-jsa test-jsa
+
+  fop:
+    uses: ./.github/workflows/portable-profile.yml
+    with:
+      name: fop
+      experiment-dir: fop-dacapo
+      submodule: fop-dacapo/fop
+      modules: fop-events fop-core
+      record-command: mvn -B -q --no-transfer-progress clean test -P portable-profile -pl fop-core -am
+      sizes: small default
+      dacapo: fop
+      stock-jdk: true
+      configs: none base-jsa test-jsa
+
+  batik:
+    uses: ./.github/workflows/portable-profile.yml
+    with:
+      name: batik
+      experiment-dir: batik-dacapo
+      submodule: batik-dacapo/batik
+      # Only these modules have tests: batik-util's and batik-test-old's regard.xml suites.
+      modules: batik-util batik-test-old
+      # The Swing tests wait without a timeout if no JFrame can open, so give them a display.
+      record-command: |
+        command -v xvfb-run || { sudo apt-get update -q && sudo apt-get install -y -q xvfb; }
+        xvfb-run -a mvn -B -q --no-transfer-progress clean install -P portable-profile
+      sizes: small default large
+      dacapo: batik
+      # 30 rounds of large could pass the 6-hour job limit.
+      size-rounds: large=5
+      stock-jdk: true
+      configs: none base-jsa test-jsa
+
+  biojava:
+    uses: ./.github/workflows/portable-profile.yml
+    with:
+      name: biojava
+      experiment-dir: biojava-dacapo
+      submodule: biojava-dacapo/biojava
+      modules: biojava-core biojava-aa-prop
+      # Installs the modules aa-prop needs, then records the core and aa-prop tests (structure's need the network).
+      record-command: >-
+        mvn -B -q --no-transfer-progress install -DskipTests -pl biojava-aa-prop -am &&
+        mvn -B -q --no-transfer-progress clean test -P portable-profile -pl biojava-core,biojava-aa-prop
+      sizes: small default large
+      dacapo: biojava
+      # All inputs (largest 244 MB); its cache key is not a prefix of the dacapo-invariance cache, which lacks large.
+      dacapo-fetch-args: --max-mb 2000
+      stock-jdk: true
+      configs: none base-jsa test-jsa
+
+  h2:
+    uses: ./.github/workflows/portable-profile.yml
+    with:
+      name: h2
+      experiment-dir: h2-dacapo
+      submodule: h2-dacapo/h2database
+      modules: h2
+      record-command: mvn -B -q --no-transfer-progress -f h2/pom.xml clean test -P portable-profile
+      sizes: small default large
+      dacapo: h2
+      # 30 rounds of large could pass the 6-hour job limit.
+      size-rounds: large=5
+      stock-jdk: true
+      configs: none base-jsa test-jsa
