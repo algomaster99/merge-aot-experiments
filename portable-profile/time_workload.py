@@ -1,6 +1,6 @@
-"""Time one workload size (SIZE) of an experiment with no archive (none), with the AppCDS archive of the classes one
-workload run loaded (base-jsa), and with the same archive plus the merged test profile's training data
-(base-profile-jsa).
+"""Time one workload size (SIZE) of an experiment with no archive (none), with AppCDS archives of the classes one
+workload run loaded (base-jsa) or the tests loaded (test-jsa), and with the same archives plus the merged test
+profile's training data (base-profile-jsa, test-profile-jsa).
 Each run is a fresh JVM, like `time java ...`; the configurations run in random order each round.
 
 Usage: SIZE=small ROUNDS=30 python3 time_workload.py EXPERIMENT_DIR
@@ -10,6 +10,7 @@ arguments); runs start in EXPERIMENT_DIR. Archives are read from EXPERIMENT_DIR/
   base.jsa          java -Xshare:dump -XX:+AOTClassLinking -XX:SharedClassListFile=<class list of one run>
                          -XX:SharedArchiveFile=profiles/base.jsa -cp <workload.sh classpath>
   base-profile.jsa  the same, plus -XX:PortableProfile=<merged.profile filtered to the class list, filter_profile.py>
+  test.jsa, test-profile.jsa  the same two from the tests' class list (merge_classlists.py)
 Both run with AOTCache, which replays training data if the archive has any; AOTMode=on fails the run if the
 archive cannot be used. Each config runs only if its archive exists. ONLY: comma-separated config names or globs.
 JAVA: the java binary (default $JAVA_HOME/bin/java)."""
@@ -29,7 +30,8 @@ SIZE = os.environ.get("SIZE", "default")
 ROUNDS = int(os.environ.get("ROUNDS", "30"))
 APP = subprocess.run(["bash", ROOT / "workload.sh", "args", SIZE], capture_output=True, text=True, check=True).stdout.splitlines()
 JSA = lambda name: ["-XX:AOTMode=on", f"-XX:AOTCache={ROOT / 'profiles' / name}"]
-ARCHIVES = {"base-jsa": "base.jsa", "base-profile-jsa": "base-profile.jsa"}
+ARCHIVES = {"base-jsa": "base.jsa", "base-profile-jsa": "base-profile.jsa",
+            "test-jsa": "test.jsa", "test-profile-jsa": "test-profile.jsa"}
 CONFIGS = {"none": []} | {c: JSA(a) for c, a in ARCHIVES.items() if (ROOT / "profiles" / a).exists()}
 if os.environ.get("ONLY"):
     CONFIGS = {c: f for c, f in CONFIGS.items() if any(fnmatch.fnmatch(c, g) for g in os.environ["ONLY"].split(","))}
@@ -64,9 +66,11 @@ for c, rs in results.items():
     print(f"{c:16} real {st.mean(real):.3f}s ± {st.stdev(real) if len(real) > 1 else 0:.3f}  median {st.median(real):.3f}s  "
           f"user+sys {st.mean(cpu):.3f}s  (n={len(rs)})")
 mean_real = {c: st.mean(r for r, _ in rs) for c, rs in results.items()}
-# (config, reference) pairs: each archive against none, and base-profile-jsa against base-jsa (the profile's effect)
+# (config, reference) pairs: each archive against none, the profile's effect on each class list, and the tests'
+# archives against the one trained on the workload itself
 PAIRS = [(c, "none") for c in CONFIGS if c != "none" and "none" in CONFIGS]
-PAIRS += [("base-profile-jsa", "base-jsa")] if {"base-profile-jsa", "base-jsa"} <= CONFIGS.keys() else []
+PAIRS += [(c, ref) for c, ref in [("base-profile-jsa", "base-jsa"), ("test-profile-jsa", "test-jsa"),
+                                  ("test-jsa", "base-jsa"), ("test-profile-jsa", "base-jsa")] if {c, ref} <= CONFIGS.keys()]
 for c, ref in PAIRS:
     print(f"speedup {c:16} vs {ref:8} (mean real, {ref} / {c}): {mean_real[ref] / mean_real[c]:.3f}x")
 

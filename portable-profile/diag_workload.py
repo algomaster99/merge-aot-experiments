@@ -32,7 +32,8 @@ TRAP = re.compile(r"trap_bci=\d+ (?:osr_bci=\d+ )?(\S+) \S+ pc=")
 TASK = re.compile(r"^<task (?=.*method='([^']+)')(?=.*stamp='([\d.,]+)')(.*)")
 # "<task_done success='1' nmsize='1568' ... inlined_bytes='72' stamp='0,868'/>"; inlined_bytes is absent when 0
 DONE = re.compile(r"^<task_done (?=.*stamp='([\d.,]+)')(?:.*inlined_bytes='(\d+)')?")
-JSAS = {"base-jsa": "base.jsa", "base-profile-jsa": "base-profile.jsa"}  # as in time_workload.py
+JSAS = {"base-jsa": "base.jsa", "base-profile-jsa": "base-profile.jsa",
+        "test-jsa": "test.jsa", "test-profile-jsa": "test-profile.jsa"}  # as in time_workload.py
 COLS = ["wall", "cpu", "C1 s", "C2 s", "Tier1 std", "Tier2 std", "Tier3 std", "Tier4 std", "Tier3 osr", "Tier4 osr", "traps"]
 C2COLS = ["C2 ms/std", "C2 ms/osr", "C2 inl/std"]
 DECIMALS = {"wall": 2, "cpu": 2, "C1 s": 2, "C2 s": 2, "C2 ms/std": 1, "C2 ms/osr": 1}

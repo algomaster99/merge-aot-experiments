@@ -1,12 +1,17 @@
 name: portable profile (reusable)
 
 # For one project:
-#   profile job        record its own test-suite profile once on the portable-profile JDK and merge it
-#                      (portable-profile/merge_profiles.py); every size job gets the same merged profile
-#   one job per size   build the workload, take the class list of one run at that size, filter the profile to
-#                      it (filter_profile.py), dump base-profile-jsa (list + profile) and, if base-jsa, base-jsa
-#                      (list only); time none and each JSA in fresh JVMs (time_workload.py, rounds or size-rounds)
-#                      and log where the JIT effort goes (diag_workload.py)
+#   profile job        run its own tests once on the portable-profile JDK, recording their profile (merge_profiles.py)
+#                      and their class list (merge_classlists.py); every size job gets the same two files
+#   one job per size   build the workload, dump the archives of the configs below, time each config in fresh JVMs
+#                      (time_workload.py, rounds or size-rounds) and log where the JIT effort goes (diag_workload.py)
+#   config             class list                                         training data
+#   none               (the JDK's default CDS archive)                    -
+#   base-jsa           one workload run at the size being timed           -
+#   base-profile-jsa   the same                                           the tests' profile, for the listed classes
+#   test-jsa           the tests, the same list for every size            -
+#   test-profile-jsa   the same                                           the tests' profile, for the listed classes
+# The tests' list is not filtered by name: the dump skips each class that is not on the workload's class path.
 # Call it once per run: the profile artifact is named after the project.
 #
 # The experiment directory provides:
@@ -43,8 +48,12 @@ on:
         description: Space-separated workload sizes to time, e.g. "small default large"
         type: string
         required: true
+      configs:
+        description: Space-separated configurations to time (see the top of this file)
+        type: string
+        default: none base-jsa test-jsa test-profile-jsa
       base-jsa:
-        description: Also time base-jsa, the class-list JSA without the profile
+        description: Time base-jsa if configs has it; false leaves it out
         type: boolean
         default: true
       base-jsa-size:
@@ -124,7 +133,12 @@ jobs:
       - name: Record test-suite profiles
         working-directory: ${{ inputs.submodule }}
         run: |
+          # Every JVM writes a class list; merge_classlists.py takes those of the test JVMs. The profile flag is in the
+          # fork's Maven profile, the class-list flag comes from here.
+          mkdir -p "$GITHUB_WORKSPACE/$EXP/profiles/recorded"
+          export JAVA_TOOL_OPTIONS="-XX:DumpLoadedClassList=$GITHUB_WORKSPACE/$EXP/profiles/recorded/%p.classlist"
           ${{ inputs.record-command }}
+          unset JAVA_TOOL_OPTIONS
           for m in ${{ inputs.modules }}; do ls -l "$m/target/portable.profile"; done
 
       - name: Merge profiles (project + JDK classes)
@@ -132,12 +146,19 @@ jobs:
           targets=$(for m in ${{ inputs.modules }}; do echo "${{ inputs.submodule }}/$m/target"; done)
           python3 portable-profile/merge_profiles.py --jdk "$JAVA_HOME" --out "$EXP/profiles/merged.profile" $targets
 
+      - name: Merge class lists
+        run: |
+          set -o pipefail
+          targets=$(for m in ${{ inputs.modules }}; do echo "${{ inputs.submodule }}/$m/target"; done)
+          python3 portable-profile/merge_classlists.py "$EXP/profiles/test.classlist" "$EXP/profiles/recorded" $targets | tee -a "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ inputs.name }}-profile
           path: |
             ${{ inputs.experiment-dir }}/profiles/merged.profile
             ${{ inputs.experiment-dir }}/profiles/merged-nojdk.profile
+            ${{ inputs.experiment-dir }}/profiles/test.classlist
           if-no-files-found: error
 
   timing:
@@ -151,6 +172,7 @@ jobs:
       EXP: ${{ inputs.experiment-dir }}
       SIZE: ${{ matrix.size }}
       BASE_SIZE: ${{ inputs.base-jsa-size || matrix.size }}
+      CONFIGS: ${{ inputs.configs }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -197,7 +219,7 @@ jobs:
           python3 portable-profile/fetch_dacapo.py "$RUNNER_TEMP/dacapo" "${{ inputs.dacapo }}" ${{ inputs.dacapo-fetch-args }}
           echo "DACAPO_DIR=$RUNNER_TEMP/dacapo" >> "$GITHUB_ENV"
 
-      - name: Download the merged test profile
+      - name: Download the tests' profile and class list
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ inputs.name }}-profile
@@ -207,35 +229,48 @@ jobs:
         working-directory: ${{ inputs.experiment-dir }}
         run: bash build.sh
 
-      # base-profile-jsa is base-jsa's class list plus the profile's facts for those classes only (filter_profile.py),
-      # so the two archives hold the same classes and differ only in training data. Its dump must log the facts it
-      # read: a dump that cannot read the profile still writes an archive.
-      - name: Create base-profile-jsa${{ inputs.base-jsa && ' and base-jsa' || '' }} from the class list of one ${{ inputs.base-jsa-size || matrix.size }} run
+      # A -profile archive has the same classes as the one without and differs only in training data: filter_profile.py
+      # keeps the profile's methods of listed classes. Its dump must log the facts it read: a dump that cannot read the
+      # profile still writes an archive.
+      - name: Create the archives (base from the class list of one ${{ inputs.base-jsa-size || matrix.size }} run, test from the tests' list)
         working-directory: ${{ inputs.experiment-dir }}
         run: |
           set -o pipefail
           mkdir -p out
-          mapfile -t app < <(bash workload.sh args "$BASE_SIZE")
-          java -XX:DumpLoadedClassList="profiles/$BASE_SIZE.classlist" "${app[@]}" > /dev/null
-          python3 "$GITHUB_WORKSPACE/portable-profile/filter_profile.py" profiles/merged.profile "profiles/$BASE_SIZE.classlist" \
-            "profiles/merged-$BASE_SIZE.profile" | tee out/filter.log
-          # dump ARCHIVE [FLAG...]: profiles/ARCHIVE from the class list, log in out/dump-ARCHIVE.log
-          dump() { local a=$1; shift
-                   java -Xshare:dump -XX:+AOTClassLinking -XX:SharedClassListFile="profiles/$BASE_SIZE.classlist" \
-                     -XX:SharedArchiveFile="profiles/$a" -Xlog:aot -cp "$(bash workload.sh classpath)" "$@" | tee "out/dump-$a.log"; }
-          dump base-profile.jsa -XX:PortableProfile="profiles/merged-$BASE_SIZE.profile" | grep "PortableProfile: .* facts"
-          if ${{ inputs.base-jsa }}; then dump base.jsa > /dev/null; fi
-          { echo "### ${{ inputs.name }} archives ($SIZE job), class list of one $BASE_SIZE run"
-            echo "$(sed 's|^profiles/||' out/filter.log)"
-            echo; echo "| archive | platform-loader classes | app-loader classes | MethodTrainingData |"; echo "|---|---|---|---|"
-            for f in out/dump-*.log; do a=${f#out/dump-}
+          if ! ${{ inputs.base-jsa }}; then CONFIGS=" $CONFIGS "; CONFIGS=${CONFIGS/ base-jsa / }; echo "CONFIGS=$CONFIGS" >> "$GITHUB_ENV"; fi
+          has() { [[ " $CONFIGS " == *" $1 "* ]]; }
+          # dump LIST ARCHIVE [FLAG...]: profiles/ARCHIVE from profiles/LIST, log in out/dump-ARCHIVE.log
+          dump() { local l=$1 a=$2; shift 2
+                   java -Xshare:dump -XX:+AOTClassLinking -XX:SharedClassListFile="profiles/$l" \
+                     -XX:SharedArchiveFile="profiles/$a" -Xlog:aot -cp "$(bash workload.sh classpath)" "$@" > "out/dump-$a.log" \
+                     || { tail -50 "out/dump-$a.log"; return 1; }; }
+          # archives KIND LIST: KIND-jsa and KIND-profile-jsa from profiles/LIST, those that are in CONFIGS
+          archives() { local k=$1 l=$2
+                       if has "$k-jsa"; then dump "$l" "$k.jsa"; fi
+                       if has "$k-profile-jsa"; then
+                         python3 "$GITHUB_WORKSPACE/portable-profile/filter_profile.py" profiles/merged.profile "profiles/$l" "profiles/merged-$k.profile" | tee -a out/filter.log
+                         dump "$l" "$k-profile.jsa" -XX:PortableProfile="profiles/merged-$k.profile"
+                         grep "PortableProfile: .* facts" "out/dump-$k-profile.jsa.log"
+                       fi; }
+          if has base-jsa || has base-profile-jsa; then
+            mapfile -t app < <(bash workload.sh args "$BASE_SIZE")
+            java -XX:DumpLoadedClassList="profiles/$BASE_SIZE.classlist" "${app[@]}" > /dev/null
+            archives base "$BASE_SIZE.classlist"
+          fi
+          archives test test.classlist
+          { echo "### ${{ inputs.name }} archives ($SIZE job)"
+            echo "base: class list of one $BASE_SIZE run; test: class list of the tests"
+            if [ -f out/filter.log ]; then sed 's|^profiles/||' out/filter.log; fi
+            echo; echo "| archive | MB | classes skipped, not on the class path | platform-loader classes | app-loader classes | MethodTrainingData |"
+            echo "|---|---|---|---|---|---|"
+            for f in out/dump-*.log; do a=${f#out/dump-}; a=${a%.log}
               n() { grep -o "$1 *= *[0-9]*" "$f" | tail -1 | grep -o '[0-9]*$'; }
-              echo "| ${a%.log} | $(n 'Platform loader initiated classes') | $(n 'App      loader initiated classes') | $(n 'MethodTrainingData') |"
+              echo "| $a | $(($(stat -c %s "profiles/$a") / 1000000)) | $(grep -c 'Preload Warning: Cannot find' "$f" || true) | $(n 'Platform loader initiated classes') | $(n 'App      loader initiated classes') | $(n 'MethodTrainingData') |"
             done
           } >> "$GITHUB_STEP_SUMMARY"
           ls -l profiles/*.jsa
 
-      - name: Time ${{ matrix.size }} (none${{ inputs.base-jsa && ', base-jsa' || '' }}, base-profile-jsa)
+      - name: Time ${{ matrix.size }}
         env:
           ROUNDS: ${{ inputs.rounds }}
           SIZE_ROUNDS: ${{ inputs.size-rounds }}
@@ -244,17 +279,16 @@ jobs:
           for kv in $SIZE_ROUNDS; do [ "${kv%%=*}" = "$SIZE" ] && ROUNDS=${kv#*=}; done
           export ROUNDS
           python3 -m pip install --quiet scipy  # Wilcoxon p-values
-          python3 portable-profile/time_workload.py "$EXP" | tee "$EXP/out/timing-$SIZE.log"
+          ONLY=$(echo $CONFIGS | tr ' ' ,) python3 portable-profile/time_workload.py "$EXP" | tee "$EXP/out/timing-$SIZE.log"
           { echo "### ${{ inputs.name }} $SIZE, $ROUNDS rounds"
-            echo "base-jsa and base-profile-jsa: class list of one $BASE_SIZE run"
+            echo "base: class list of one $BASE_SIZE run; test: class list of the tests"
             echo '```'; grep -E "^(speedup|paired) " "$EXP/out/timing-$SIZE.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       # Compile time and methods per tier (-XX:+CITime) and uncommon traps, 3 runs per config
       - name: Diagnose ${{ matrix.size }} (JIT time, compiles, traps)
         run: |
           set -o pipefail
-          configs="none $(test -f "$EXP/profiles/base.jsa" && echo base-jsa) base-profile-jsa"
-          python3 portable-profile/diag_workload.py "$EXP" $configs | tee "$EXP/out/diag-$SIZE.log"
+          python3 portable-profile/diag_workload.py "$EXP" $CONFIGS | tee "$EXP/out/diag-$SIZE.log"
           { echo "### ${{ inputs.name }} $SIZE diagnostics"; echo '```'; cat "$EXP/out/diag-$SIZE.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
