@@ -5,6 +5,7 @@ Per method: the methods any test JVM ran; per branch, the taken share averaged o
 (always = 100%, never = 0%); null_seen sites, calls, exception handlers and switch cases from any test JVM.
 Per type check or virtual call: the classes all test JVMs saw together, or "polymorphic" if one JVM says so, if they
 are more than TypeProfileWidth, or if one of them is dropped (naming only the rest would say the site saw no other).
+Per call, virtual or not: the highest level (rarely, sometimes, often) any test JVM saw.
 Also writes the same profile without the JDK methods (OUT with -nojdk before the suffix).
 
 Usage: python3 merge_profiles.py --jdk JDK_HOME --out OUT TARGET [TARGET ...]
@@ -28,6 +29,7 @@ app = {str(c.relative_to(t / "classes").with_suffix("")) for t in args.targets f
 keep = app | jdk
 owner = lambda method: method.split(".", 1)[0]  # "a/B.m(I)V" -> "a/B"
 WIDTH = 2  # HotSpot's default TypeProfileWidth: the most classes it records per site
+LEVELS = ["rarely", "sometimes", "often"]  # how often a call ran per invocation of its method
 
 
 def shippable(cls):
@@ -47,11 +49,12 @@ def branch_line(bci, shares):
     return f"    @{bci} branch {fact}"
 
 
-def classes_line(bci, kind, classes):
+def classes_line(bci, kind, classes, level):
     """One type check or virtual call line from the classes any test JVM saw; None stands for "polymorphic"."""
+    level = f" {level}" if level else ""  # only virtual calls have one
     if None in classes or len(classes) > WIDTH or not all(map(shippable, classes)):
-        return f"    @{bci} {kind} polymorphic"
-    return f"    @{bci} {kind} classes {' '.join(sorted(classes))}"
+        return f"    @{bci} {kind} polymorphic{level}"
+    return f"    @{bci} {kind} classes{level} {' '.join(sorted(classes))}"
 
 
 def switch_line(bci, cases):
@@ -62,6 +65,7 @@ def switch_line(bci, cases):
 branches, nulls = {}, {}  # method -> {bci: [taken share per JVM]}; method -> {(bci, kind)}
 sites, switches = {}, {}  # method -> {(bci, kind): {class or None}}; method -> {bci: {case}}
 ran = {}  # method -> {(bci, "call reached" or "handler entered")}
+levels = {}  # method -> {(bci, kind): highest level any test JVM saw}
 unknown = set()  # facts this script does not know
 for t in args.targets:
     method = None
@@ -76,11 +80,17 @@ for t in args.targets:
             sites.setdefault(method, {})
             switches.setdefault(method, {})
             ran.setdefault(method, set())
+            levels.setdefault(method, {})
             continue
         if method is None:
             continue
         bci, kind, fact, *rest = line.split()
         bci = int(bci[1:])
+        if kind in ("call", "virtual_call") and fact != "null_seen":
+            if not rest or rest[0] not in LEVELS:
+                raise SystemExit(f"{t}: no call level in: {line.strip()} (profile from an older JDK?)")
+            level, *rest = rest
+            levels[method][bci, kind] = max(level, levels[method].get((bci, kind), level), key=LEVELS.index)
         if kind == "branch":
             branches[method].setdefault(bci, []).append(share(fact, rest))
         elif fact == "null_seen":
@@ -101,9 +111,10 @@ def facts(m):
     """The method's fact lines by bci. A bci can have several: null_seen and classes, or a handler and its first bytecode."""
     lines = [(b, 0, branch_line(b, s)) for b, s in branches[m].items()]
     lines += [(b, 0, f"    @{b} {k} null_seen") for b, k in nulls[m]]
-    lines += [(b, 1, classes_line(b, k, c)) for (b, k), c in sites[m].items()]
+    lines += [(b, 1, classes_line(b, k, c, levels[m].get((b, k)))) for (b, k), c in sites[m].items()]
     lines += [(b, 1, switch_line(b, c)) for b, c in switches[m].items()]
-    lines += [(b, 2, f"    @{b} {what}") for b, what in ran[m]]
+    lines += [(b, 2, f"    @{b} {what}" + (f" {levels[m][b, 'call']}" if what == "call reached" else ""))
+              for b, what in ran[m]]
     return [line for *_, line in sorted(lines)]
 
 

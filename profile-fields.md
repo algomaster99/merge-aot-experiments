@@ -1,6 +1,6 @@
 # What one JVM run records per method, and which of it is shareable
 
-JDK: `~/Desktop/tools/jdk`, branch `aot-portable-profile` at `014406426bd` (JDK 25 GA plus the portable
+JDK: `~/Desktop/tools/jdk`, branch `aot-portable-profile` at `a83a9bd53d4` (JDK 25 GA plus the portable
 profile). Paths are under `src/hotspot/`; the field tables link to upstream `jdk-25+36`. Every row is a field
 that this JDK keeps during a run. "As yes/no" means that the portable-profile writer
 (`share/compiler/portableProfiles.cpp`) reduces a count to "count > 0". Nothing here comes from comparing two runs.
@@ -63,7 +63,7 @@ exported if it depends only on the program, is the same every run (up to the win
 
 | field | exported | reason |
 |---|---|---|
-| [`count_off`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L584) | ✅ as yes/no | The number changes every run; "count > 0" is stable (`call reached`) |
+| [`count_off`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L584) | ✅ as a level | The number changes every run; how often the call ran per invocation (`call reached often`, `sometimes` or `rarely`) should mostly not. The levels split at C2's `InlineFrequencyRatio` (0.25) and `MinInlineFrequencyRatio` (0.0085) |
 
 ### [`JumpData`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L632): `goto`
 
@@ -100,7 +100,7 @@ Used by [`CallTypeData`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hot
 
 ### [`VirtualCallData`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L1260): virtual and interface calls
 
-Adds no fields. The `ReceiverTypeData` rows apply; C2 uses the classes to choose what to inline.
+Adds no fields. The `ReceiverTypeData` rows apply; C2 uses the classes to choose what to inline. Each line also has the call's level, as for `CounterData`.
 
 ### [`RetData`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L1438): the old `ret` bytecode
 

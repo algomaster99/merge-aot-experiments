@@ -32,8 +32,9 @@ for line in (l for l in profile.read_text().splitlines() if l.strip()):
             lines.append(line)
     elif keep:  # a fact of a kept method
         bci, kind, fact, *rest = line.split()
+        level = [rest.pop(0)] if kind == "virtual_call" and fact == "classes" else []
         if fact == "classes" and not all(map(listed, rest)):
-            line = f"    {bci} {kind} polymorphic"
+            line = " ".join([f"    {bci} {kind} polymorphic", *level])
             widened += 1
         lines.append(line)
 out.write_text("\n".join(lines) + "\n")
