@@ -1,6 +1,7 @@
 name: stock JDK class lists
 
-# Can a class list recorded from a project's own tests (test-jsa) replace one recorded from the workload (base-jsa)?
+# Is a class list recorded from a project's own tests (test-jsa) better than one recorded from a workload run other than
+# the one timed (cross-jsa)? Each size is timed with an archive from every other size, 30 rounds each, as in the paper.
 # Every step runs on stock Temurin 25: no portable profile and no modified JVM. 30 rounds, 5 for batik and h2 large.
 # The project directories are copies of those in the portable-profile PRs of the five subjects.
 
@@ -24,7 +25,7 @@ jobs:
       modules: core javase
       sizes: small default
       stock-jdk: true
-      configs: none base-jsa test-jsa
+      configs: none cross-jsa test-jsa
 
   fop:
     uses: ./.github/workflows/portable-profile.yml
@@ -37,7 +38,7 @@ jobs:
       sizes: small default
       dacapo: fop
       stock-jdk: true
-      configs: none base-jsa test-jsa
+      configs: none cross-jsa test-jsa
 
   batik:
     uses: ./.github/workflows/portable-profile.yml
@@ -56,7 +57,7 @@ jobs:
       # 30 rounds of large could pass the 6-hour job limit.
       size-rounds: large=5
       stock-jdk: true
-      configs: none base-jsa test-jsa
+      configs: none cross-jsa test-jsa
 
   biojava:
     uses: ./.github/workflows/portable-profile.yml
@@ -74,7 +75,7 @@ jobs:
       # All inputs (largest 244 MB); its cache key is not a prefix of the dacapo-invariance cache, which lacks large.
       dacapo-fetch-args: --max-mb 2000
       stock-jdk: true
-      configs: none base-jsa test-jsa
+      configs: none cross-jsa test-jsa
 
   h2:
     uses: ./.github/workflows/portable-profile.yml
@@ -89,4 +90,4 @@ jobs:
       # 30 rounds of large could pass the 6-hour job limit.
       size-rounds: large=5
       stock-jdk: true
-      configs: none base-jsa test-jsa
+      configs: none cross-jsa test-jsa

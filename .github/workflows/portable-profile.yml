@@ -11,6 +11,8 @@ name: portable profile (reusable)
 #   base-profile-jsa   the same                                           the tests' profile, for the listed classes
 #   test-jsa           the tests, the same list for every size            -
 #   test-profile-jsa   the same                                           the tests' profile, for the listed classes
+#   cross-jsa          one workload run at another size: one archive      -
+#                      and config (cross-OTHER-jsa) per other size
 # The tests' list is not filtered by name: the dump skips each class that is not on the workload's class path.
 # With stock-jdk, everything runs on Temurin 25 instead: no profile is recorded, so configs must not name a -profile-jsa.
 # Call it once per run and project: the profile artifact is named after the project.
@@ -286,6 +288,17 @@ jobs:
             archives base "$BASE_SIZE.classlist"
           fi
           archives test test.classlist
+          if has cross-jsa; then  # becomes one config per other size: cross-OTHER-jsa
+            CONFIGS=" $CONFIGS "; CONFIGS=${CONFIGS/ cross-jsa / }
+            for other in ${{ inputs.sizes }}; do
+              if [ "$other" = "$SIZE" ]; then continue; fi
+              mapfile -t app < <(bash workload.sh args "$other")
+              java -XX:DumpLoadedClassList="profiles/$other.classlist" "${app[@]}" > /dev/null
+              dump "$other.classlist" "cross-$other.jsa"
+              CONFIGS+="cross-$other-jsa "
+            done
+            echo "CONFIGS=$CONFIGS" >> "$GITHUB_ENV"
+          fi
           { echo "### ${{ inputs.name }} archives ($SIZE job)"
             java -version 2>&1 | sed -n 2p
             echo "base: class list of one $BASE_SIZE run; test: class list of the tests"
