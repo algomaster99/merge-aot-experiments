@@ -1,9 +1,9 @@
 # What one JVM run records per method, and which of it is shareable
 
-JDK: `~/Desktop/tools/jdk`, branch `aot-portable-profile` at `519fc94502c` (JDK 25 GA plus the portable
-profile). Paths are under `src/hotspot/`. Every row is a field that this JDK keeps during a run. A row marked
-*reduction* is a field reduced to "count > 0", the same reduction the portable-profile writer already applies
-to branches (`share/compiler/portableProfiles.cpp:48-60`). Nothing here comes from comparing two runs.
+JDK: `~/Desktop/tools/jdk`, branch `aot-portable-profile` at `014406426bd` (JDK 25 GA plus the portable
+profile). Paths are under `src/hotspot/`; the field tables link to upstream `jdk-25+36`. Every row is a field
+that this JDK keeps during a run. "As yes/no" means that the portable-profile writer
+(`share/compiler/portableProfiles.cpp`) reduces a count to "count > 0". Nothing here comes from comparing two runs.
 
 ## The two questions
 
@@ -33,96 +33,171 @@ to branches (`share/compiler/portableProfiles.cpp:48-60`). Nothing here comes fr
    (`share/classfile/classFileParser.cpp:5654`, `mangle_hidden_class_name`, `p2i(ik)`), which changes every
    run. JDK-internal classes (`jdk.internal.*`, `java.lang.invoke.*`) differ between JDK versions.
 
-## MethodData: per-bytecode entries
+## Fields, structure by structure
 
-Which bytecode gets which entry: `share/oops/methodData.cpp:731-787`.
+✅ exported, ❌ rejected, ➖ bookkeeping (no profile data to share). Links go to the upstream JDK at tag
+[`jdk-25+36`](https://github.com/openjdk/jdk/tree/jdk-25%2B36), the base of the portable-profile branch. A field is
+exported if it depends only on the program, is the same every run (up to the window edge, above), and C2 uses it.
 
-| field | bytecodes | what it records | JDK-indep. | same every run | shareable |
-|---|---|---|---|---|---|
-| branch direction: always / never / mixed (*reduction* of `BranchData` taken, not_taken) | `if*` | whether each side ran | yes | yes, except at the window edge | **yes** |
-| branch taken % (ratio of `BranchData` counts) | `if*` | share of executions that jumped | yes | no: both counts depend on the window | weak |
-| `BranchData` taken, not_taken | `if*` | execution counts | no (window) | no | no |
-| `JumpData` taken | `goto`, `jsr` | count; `goto` always jumps | no | no | no |
-| `CounterData` count | `invokestatic`, `invokespecial`, `invokedynamic` | calls from this site | no | no | no |
-| call site reached (*reduction* of `CounterData` count) | same | the call ran at least once | yes | yes, except at the window edge | yes |
-| `ReceiverTypeData` classes, site with ≤ 2 classes (count = 0) | `checkcast`, `instanceof`, `aastore` | every class seen at the check | yes for app classes | yes | **yes** |
-| `ReceiverTypeData` classes, site with > 2 classes | same | the first 2 classes seen; later ones only bump count (`interp_masm_x86.cpp:1555-1570`) | no: width is `TypeProfileWidth`=2 (`share/runtime/globals.hpp:1346`) | no: arrival order | no |
-| `VirtualCallData` classes, ≤ 2 classes | `invokevirtual`, `invokeinterface` | every receiver class seen | yes for app classes | yes | **yes** |
-| `VirtualCallData` classes, > 2 classes | same | first 2 receiver classes | no | no | no |
-| row counts, `count` (overflow; also null receivers at calls, `interp_masm_x86.cpp:1443`) | type checks, virtual calls | counts | no | no | no |
-| `null_seen` flag | `checkcast`, `instanceof`, `aastore` only (`cpu/x86/templateTable_x86.cpp:1102, 3711, 3766`; C1 `cpu/x86/c1_LIRAssembler_x86.cpp:1335, 1455`) | a null reached the check | yes | yes, except at the window edge | **yes** |
-| `MultiBranchData` per-case and default counts | `tableswitch`, `lookupswitch` | counts | no | no | no |
-| switch case hit (*reduction* of per-case count) | same | which cases ran at least once | yes; case order follows javac's lowering (string and enum switches) | yes, except at the window edge | yes |
-| `CallTypeData` / `VirtualCallTypeData` argument and return types | invokes | class of each argument and of the return value, with `null_seen` and `type_unknown` bits (`share/oops/methodData.hpp:716-720`) | no: with `TypeProfileLevel`=111 (`cpu/x86/globals_x86.hpp:81`; meaning at `globals.hpp:1104-1108`), only JSR 292 sites, i.e. mostly `LambdaForm` and hidden classes | no (hidden-class names) | no; yes for app classes if recorded with `TypeProfileLevel=222` |
-| `ParametersTypeData` | method entry | class of each parameter | same as above (the X digit of `TypeProfileLevel`) | same | same |
-| `RetData` rows | `ret` | jsr return targets; `jsr` is not allowed in class files of version 51 or later (JVMS 4.9.1) | – | – | no (absent from modern code) |
-| displacement (`JumpData`, `BranchData`, `MultiBranchData`) | jumps, switches | jump offset | read from the bytecode | yes | no: nothing to share |
-| entry tag (kind) | all | which entry type the bytecode got | no: `TypeProfileCasts`, `TypeProfileLevel` | yes | no |
-| `trap_state` [recompile:1, reason:31] (`methodData.hpp:133-141`) | any | which deoptimization happened here (`share/runtime/deoptimization.cpp:2467, 2588`) | no: follows C2's speculation | no | no |
-| `exception_handler_entered` (`methodData.hpp:522`) | each exception handler | the handler ran at least once (`share/interpreter/interpreterRuntime.cpp:567`, `share/runtime/sharedRuntime.cpp:839`, `deoptimization.cpp:2509`) | yes | yes, except at the window edge | yes |
-| `deprecated_method_callsite` (`methodData.hpp:523`) | calls | set by JFR (`share/jfr/support/jfrMethodData.cpp`) | no | – | no |
-| `exception_seen` (`methodData.hpp:524-527`) | any | JVMCI only, unused with C2 | – | – | no |
-| `SpeculativeTrapData` | invokes | method of a failed C2 type speculation | no | no | no |
-| `ArgInfoData` | per method | arguments C2's escape analyser saw modified | no: C2's analysis of the bytecode | yes | no |
+## `oops/methodData.hpp`: per-bytecode records
 
-## MethodData: per-method header (`share/oops/methodData.hpp:2009-2145`)
+### [`DataLayout`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L78): the header of every record
 
-| field | what it records | shareable, why not |
+| field | exported | reason |
 |---|---|---|
-| `_invocation_counter`, `_backedge_counter` (2115-2117) | calls and loop back-edges in profiled code | no: counts, window |
-| `_invocation_counter_start`, `_backedge_counter_start` (2119-2120) | counters when profiling began | no: policy, timing |
-| `_compiler_counters`: decompiles, recompiles, traps, trap history per reason (2041-2103) | C2 deoptimization history | no: JIT history |
-| `_tenure_traps` (2121) | trap count | no: JIT history |
-| `_invoke_mask`, `_backedge_mask` (2122-2123) | how often the policy is notified | no: JDK flags |
-| `_eflags`, `_arg_local`, `_arg_stack`, `_arg_returned` (2106-2109) | C2 escape-analysis results | no: computed from the bytecode by the JDK |
-| `_num_loops`, `_num_blocks` (2127) | loops and blocks, from the first C1 compile | no: read from the bytecode |
-| `_would_profile` (2131) | whether the method has anything to profile | no: read from the bytecode |
-| `_hint_di`, `_size`, `_data_size`, `_parameters_type_data_di`, `_exception_handler_data_di` | layout and lookup cache | no: internal |
-| `_failed_speculations`, `_jvmci_ir_size` (2135) | JVMCI only | no |
+| [`_tag`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L92) | ➖ | Record type. The JVM that reads the profile picks it from the bytecode and its own flags; the number can change between JDKs. The profile's kind word (`branch`, `type_check`, ...) already says what is needed |
+| [`_flags`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L93) | ✅ by name | Holds the `BitData` flags below. The two useful ones are exported by name; the raw byte is not, because bit positions can change between JDKs and it also holds JFR and JVMCI bits |
+| [`_bci`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L94) | ✅ | The `@12` at the start of each fact |
+| [`_traps`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L95) | ❌ | Which deoptimizations happened: JIT history |
 
-## MethodCounters (`share/oops/methodCounters.hpp:45-64`)
+### [`BitData`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L514): yes/no flags
 
-| field | what it records | shareable, why not |
+| field | exported | reason |
 |---|---|---|
-| `_invocation_counter`, `_backedge_counter` | interpreter calls and back-edges | no: counts; C1 tier 1 and C2 do not count |
-| `_prev_time`, `_rate`, `_prev_event_count` | event rate per millisecond | no: wall-clock time |
-| `_invoke_mask`, `_backedge_mask` | notification frequency | no: JDK flags |
-| `_interpreter_throwout_count` | exits by exception while interpreted | no: count |
-| `_number_of_breakpoints` | debugger breakpoints | no |
-| `_highest_comp_level`, `_highest_osr_comp_level` | highest tier reached | no: JIT policy, timing |
+| [`null_seen_flag`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L521) | ✅ | Stable; tells C2 whether null reached a type check |
+| [`exception_handler_entered_flag`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L522) | ✅ | Stable; without it C2 replaces the `catch` block with a trap |
+| [`deprecated_method_callsite_flag`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L523) | ❌ | [Set by JFR](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/jfr/support/jfrMethodData.cpp#L66) to report a call to a `@Deprecated` method once; C2 does not use it |
+| [`exception_seen_flag`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L526) | ❌ | Only for JVMCI compilers |
 
-## TrainingData, kept for the AOT cache (`share/oops/trainingData.hpp`)
+### [`CounterData`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L579): static, special and dynamic calls
 
-| field | what it records | shareable, why not |
+| field | exported | reason |
 |---|---|---|
-| MethodTrainingData `_last_toplevel_compiles`, `_highest_top_level`, `_level_mask`, `_was_toplevel` (729-734) | which tiers compiled the method | no: JIT history |
-| MethodTrainingData `_final_profile`, `_final_counters` (736-737) | the MethodData and MethodCounters at the end of the run | as for those fields above |
-| CompileTrainingData `_level`, `_compile_id` (530-531) | tier and order of one compile | no: JIT history, timing |
-| CompileTrainingData `_init_deps` (534) | classes one compile assumed initialized | no: JIT decision |
-| CompileTrainingData `_ci_records` (638; only `inline_instructions_size`, 622-623) | memoized compiler queries | no: computed from the bytecode by the JDK |
-| KlassTrainingData `_comp_deps` (436) | compiles that depend on the class | no: JIT history |
-| class initialized during the run (`notice_fully_initialized`, `share/oops/trainingData.cpp:443`) | the class finished `<clinit>` | yes for app classes; init order can vary with threads |
+| [`count_off`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L584) | ✅ as yes/no | The number changes every run; "count > 0" is stable (`call reached`) |
+
+### [`JumpData`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L632): `goto`
+
+| field | exported | reason |
+|---|---|---|
+| [`taken_off_set`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L637) | ❌ | Changes every run, and `goto` always jumps |
+| [`displacement_off_set`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L638) | ❌ | Already in the bytecode |
+
+### [`BranchData`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L1528): `if`
+
+| field | exported | reason |
+|---|---|---|
+| [`taken_off_set`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L637) (inherited) | ✅ simplified | The raw counts change every run, so the two become always, never or mixed. The mixed % varies a little and is only a hint |
+| [`not_taken_off_set`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L1533) | ✅ simplified | Same |
+
+### [`TypeEntries`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L704): argument, return and parameter types
+
+Used by [`CallTypeData`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L1006), [`VirtualCallTypeData`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L1293) and [`ParametersTypeData`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L1771).
+
+| field | exported | reason |
+|---|---|---|
+| [`TypeStackSlotEntries`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L799) (argument or parameter class) | ❌ | By default ([`TypeProfileLevel`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/runtime/globals.hpp#L1104) = 111 on x86) mostly recorded for lambda code, whose class names change every run |
+| [`ReturnTypeEntry`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L893) (return class) | ❌ | Same |
+| [`null_seen`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L716) | ❌ | Same; not the `BitData` flag |
+| [`type_unknown`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L718) | ❌ | Same |
+
+### [`ReceiverTypeData`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L1151): `checkcast`, `instanceof`, `aastore`
+
+| field | exported | reason |
+|---|---|---|
+| [`receiver0_offset`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L1156) (class) | ✅ if ≤ 2 classes | Stable. With more than [`TypeProfileWidth`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/runtime/globals.hpp#L1346) (2), only the first to arrive are kept, so the site is written as `polymorphic`; so is a site that saw a hidden class |
+| [`count0_offset`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L1157) (count per class) | ❌ | Changes every run |
+| [`count_off`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L584) (inherited) | ✅ as yes/no | Only used to detect "more than 2 classes" |
+
+### [`VirtualCallData`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L1260): virtual and interface calls
+
+Adds no fields. The `ReceiverTypeData` rows apply; C2 uses the classes to choose what to inline.
+
+### [`RetData`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L1438): the old `ret` bytecode
+
+| field | exported | reason |
+|---|---|---|
+| [`bci0_offset`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L1441), [`count0_offset`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L1442), [`displacement0_offset`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L1443) | ❌ | Class files since version 51 (Java 7) cannot use it |
+
+### [`MultiBranchData`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L1653): `switch`
+
+| field | exported | reason |
+|---|---|---|
+| [`default_count_off_set`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L1658) | ✅ as yes/no | "Default ran" is stable; the count is not |
+| [`relative_count_off_set`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L1663) (per case) | ✅ as yes/no | "Case ran" is stable; the count is not |
+| [`default_disaplacement_off_set`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L1659), [`relative_displacement_off_set`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L1664) | ❌ | Already in the bytecode |
+
+### `ArgInfoData` and `SpeculativeTrapData`
+
+| field | exported | reason |
+|---|---|---|
+| [`ArgInfoData`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L1742) (modified arguments) | ❌ | C2 works it out from the bytecode |
+| [`speculative_trap_method`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L1855) | ❌ | A failed C2 guess: JIT history |
+
+## `oops/methodData.hpp`: per-method records
+
+### [`CompilerCounters`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L2037)
+
+| field | exported | reason |
+|---|---|---|
+| [`_nof_decompiles`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L2041), [`_nof_overflow_recompiles`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L2042), [`_nof_overflow_traps`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L2043), [`_trap_hist`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L2048) | ❌ | JIT history |
+
+### [`MethodData`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L1991)
+
+| field | exported | reason |
+|---|---|---|
+| [`_method`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L2003) | ✅ as a name | The method line |
+| [`_compiler_counters`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L2103) | ❌ | The table above |
+| [`_eflags`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L2106), [`_arg_local`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L2107), [`_arg_stack`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L2108), [`_arg_returned`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L2109) | ❌ | Escape analysis; computed from the bytecode |
+| [`_invocation_counter`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L2115), [`_backedge_counter`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L2117) | ❌ | Change every run; the importer sets its own invocation count |
+| [`_invocation_counter_start`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L2119), [`_backedge_counter_start`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L2120) | ❌ | Depend on when profiling began |
+| [`_tenure_traps`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L2121) | ❌ | JIT history |
+| [`_invoke_mask`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L2122), [`_backedge_mask`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L2123) | ❌ | Come from JVM flags |
+| [`_num_loops`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L2127), [`_num_blocks`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L2128), [`_would_profile`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L2131) | ❌ | Computed from the bytecode |
+| [`_failed_speculations`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L2135), [`_jvmci_ir_size`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L2136) | ❌ | JVMCI only |
+| [`_size`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L2006), [`_hint_di`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L2009), [`_extra_data_lock`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L2011), [`_data_size`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L2140), [`_parameters_type_data_di`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L2145), [`_exception_handler_data_di`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L2148) | ➖ | Memory layout, lookup cache, lock |
+
+## `oops/methodCounters.hpp`
+
+### [`MethodCounters`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodCounters.hpp#L35)
+
+| field | exported | reason |
+|---|---|---|
+| [`_invocation_counter`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodCounters.hpp#L45), [`_backedge_counter`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodCounters.hpp#L46), [`_prev_event_count`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodCounters.hpp#L56) | ❌ | Change every run |
+| [`_prev_time`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodCounters.hpp#L52), [`_rate`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodCounters.hpp#L53) | ❌ | Clock time and machine speed |
+| [`_invoke_mask`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodCounters.hpp#L54), [`_backedge_mask`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodCounters.hpp#L55) | ❌ | Come from JVM flags |
+| [`_interpreter_throwout_count`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodCounters.hpp#L58) | ❌ | Raw count |
+| [`_number_of_breakpoints`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodCounters.hpp#L61) | ❌ | Debugger only |
+| [`_highest_comp_level`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodCounters.hpp#L63), [`_highest_osr_comp_level`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodCounters.hpp#L64) | ❌ | JIT history |
+
+## `oops/trainingData.hpp`
+
+### [`KlassTrainingData`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/trainingData.hpp#L423)
+
+| field | exported | reason |
+|---|---|---|
+| [`_comp_deps`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/trainingData.hpp#L436) | ❌ | Compiles that depend on this class: JIT history |
+| [`_holder`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/trainingData.hpp#L433), [`_holder_mirror`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/trainingData.hpp#L434) | ➖ | Links to the class |
+| [class was initialized](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/trainingData.cpp#L443) (an event, not a field) | not yet | Shareable for app classes, but a fact about a class, not part of the method profile |
+
+### [`CompileTrainingData`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/trainingData.hpp#L520)
+
+| field | exported | reason |
+|---|---|---|
+| [`_level`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/trainingData.hpp#L530), [`_compile_id`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/trainingData.hpp#L531) | ❌ | Tier and order of one compile: JIT history |
+| [`_init_deps`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/trainingData.hpp#L534) | ❌ | Depends on what the JIT chose to compile |
+| [`_ci_records`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/trainingData.hpp#L638) | ❌ | Cached compiler answers; the JDK recomputes them |
+| [`_method`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/trainingData.hpp#L529), [`_init_deps_left`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/trainingData.hpp#L536) | ➖ | Link to the method; runtime countdown |
+
+### [`MethodTrainingData`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/trainingData.hpp#L720)
+
+| field | exported | reason |
+|---|---|---|
+| [`_last_toplevel_compiles`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/trainingData.hpp#L731), [`_highest_top_level`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/trainingData.hpp#L732), [`_level_mask`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/trainingData.hpp#L733), [`_was_toplevel`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/trainingData.hpp#L734) | ❌ | Which tiers compiled the method: JIT history |
+| [`_final_counters`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/trainingData.hpp#L736) | ❌ | Points to a `MethodCounters` |
+| [`_final_profile`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/trainingData.hpp#L737) | see `MethodData` | Points to a `MethodData`; the importer fills this one |
+| [`_klass`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/trainingData.hpp#L729), [`_holder`](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/trainingData.hpp#L730) | ➖ | Links to the class and method |
 
 ## Outside the method profile
 
 | fact | how to print it | shareable |
 |---|---|---|
 | loaded classes | `-XX:DumpLoadedClassList` (`share/cds/cds_globals.hpp:79`) | yes for app and stable JDK classes; no for hidden classes |
-| methods with a profile | the portable writer lists methods that were compiled or have MethodData (`portableProfiles.cpp:25-26`) | the list is cut by the policy: a method interpreted a few times has neither, so the edge of the list depends on the JDK and the run |
+| methods with a profile | the portable writer lists methods that were compiled or have MethodData (`collect_executed` in `portableProfiles.cpp`) | the list is cut by the policy: a method interpreted a few times has neither, so the edge of the list depends on the JDK and the run |
 
-## Shortlist: shareable, per the two questions
+## Not exported yet
 
-1. Branch direction: always / never / mixed. Already written.
-2. `null_seen` at `checkcast`, `instanceof` and `aastore`. Already written.
-3. Classes at type checks and virtual calls, at sites with at most `TypeProfileWidth` classes (count = 0). Names
-   only, and only non-hidden classes.
-4. Exception handler entered.
-5. Call site reached, and switch case hit. Same reduction as (1).
-6. Initialized classes and loaded classes, for app classes.
-
-Weak: branch taken % (a ratio of two window-dependent counts).
-
-If recorded with `-XX:TypeProfileLevel=222`: argument, return and parameter classes at app call sites, names only.
+- Argument, return and parameter classes at app call sites: need recording with `-XX:TypeProfileLevel=222`.
+- Initialized classes, for app classes. Loaded classes are already recorded separately, as the class list.
 
 ## Printing in one run
 
