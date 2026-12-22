@@ -71,6 +71,14 @@ on:
         description: Extra fetch_dacapo.py options, e.g. --max-mb 2000
         type: string
         default: ''
+      repeats:
+        description: Jobs per size. Each records the workload's class lists, dumps the archives and times the rounds anew, usually on another machine; combine_repeats.py compares the jobs. The tests' list is the same in all.
+        type: number
+        default: 1
+      cross-sizes:
+        description: Space-separated sizes cross-jsa trains on, without the one being timed; empty for sizes
+        type: string
+        default: ''
       rounds:
         description: Timed rounds per configuration (plus one discarded warm-up round)
         type: string
@@ -93,11 +101,14 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       list: ${{ steps.list.outputs.list }}
+      repeats: ${{ steps.list.outputs.repeats }}
     steps:
       - id: list
         env:
           SIZES: ${{ inputs.sizes }}
-        run: echo "list=$(jq -cn --arg s "$SIZES" '$s | split(" ") | map(select(length > 0))')" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "list=$(jq -cn --arg s "$SIZES" '$s | split(" ") | map(select(length > 0))')" >> "$GITHUB_OUTPUT"
+          echo "repeats=$(jq -cn '[range(1; ${{ inputs.repeats }} + 1)]')" >> "$GITHUB_OUTPUT"
 
   # The tests run once; every size job times the same merged profile.
   profile:
@@ -188,6 +199,7 @@ jobs:
       fail-fast: false
       matrix:
         size: ${{ fromJSON(needs.sizes.outputs.list) }}
+        repeat: ${{ fromJSON(needs.sizes.outputs.repeats) }}
     env:
       EXP: ${{ inputs.experiment-dir }}
       SIZE: ${{ matrix.size }}
@@ -267,6 +279,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p out
+          lscpu > out/machine.txt
           if ! ${{ inputs.base-jsa }}; then CONFIGS=" $CONFIGS "; CONFIGS=${CONFIGS/ base-jsa / }; echo "CONFIGS=$CONFIGS" >> "$GITHUB_ENV"; fi
           has() { [[ " $CONFIGS " == *" $1 "* ]]; }
           # dump LIST ARCHIVE [FLAG...]: profiles/ARCHIVE from profiles/LIST, log in out/dump-ARCHIVE.log
@@ -290,7 +303,7 @@ jobs:
           archives test test.classlist
           if has cross-jsa; then  # becomes one config per other size: cross-OTHER-jsa
             CONFIGS=" $CONFIGS "; CONFIGS=${CONFIGS/ cross-jsa / }
-            for other in ${{ inputs.sizes }}; do
+            for other in ${{ inputs.cross-sizes || inputs.sizes }}; do
               if [ "$other" = "$SIZE" ]; then continue; fi
               mapfile -t app < <(bash workload.sh args "$other")
               java -XX:DumpLoadedClassList="profiles/$other.classlist" "${app[@]}" > /dev/null
@@ -328,6 +341,7 @@ jobs:
 
       # Compile time and methods per tier (-XX:+CITime) and uncommon traps, 3 runs per config
       - name: Diagnose ${{ matrix.size }} (JIT time, compiles, traps)
+        if: matrix.repeat == 1
         run: |
           set -o pipefail
           python3 portable-profile/diag_workload.py "$EXP" $CONFIGS | tee "$EXP/out/diag-$SIZE.log"
@@ -336,8 +350,35 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: ${{ inputs.name }}-${{ matrix.size }}
+          name: ${{ inputs.name }}-${{ matrix.size }}${{ inputs.repeats > 1 && format('-r{0}', matrix.repeat) || '' }}
           path: |
             ${{ inputs.experiment-dir }}/out/
             ${{ inputs.experiment-dir }}/profiles/*.profile
             ${{ inputs.experiment-dir }}/profiles/*.classlist
+
+  # Runs even if some timing jobs failed; the table says which are missing.
+  combine:
+    needs: timing
+    if: ${{ !cancelled() && inputs.repeats > 1 }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ${{ inputs.name }}-*-r*
+          path: repeats
+
+      - name: Compare the repeats
+        run: |
+          set -o pipefail
+          python3 -m pip install --quiet scipy
+          python3 portable-profile/combine_repeats.py "${{ inputs.name }}" repeats | tee repeats.md
+          cat repeats.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.name }}-repeats
+          path: repeats.md

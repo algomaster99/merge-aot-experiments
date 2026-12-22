@@ -1,8 +1,9 @@
 name: stock JDK class lists
 
-# Is a class list recorded from a project's own tests (test-jsa) better than one recorded from a workload run other than
-# the one timed (cross-jsa)? Each size is timed with an archive from every other size, 30 rounds each, as in the paper.
-# Every step runs on stock Temurin 25: no portable profile and no modified JVM. 30 rounds, 5 for batik and h2 large.
+# How does a class list recorded from a project's own tests (test-jsa) compare with one recorded from the timed workload
+# (base-jsa) and from its other sizes (cross-jsa)? 5 jobs per size, 10 rounds each: one job's rounds share its archives
+# and machine, so differences are judged over the jobs (portable-profile/combine_repeats.py).
+# Every step runs on stock Temurin 25: no portable profile and no modified JVM. Large is only trained on, not timed.
 # The project directories are copies of those in the portable-profile PRs of the five subjects.
 
 on:
@@ -25,7 +26,9 @@ jobs:
       modules: core javase
       sizes: small default
       stock-jdk: true
-      configs: none cross-jsa test-jsa
+      configs: none base-jsa cross-jsa test-jsa
+      repeats: 5
+      rounds: '10'
 
   fop:
     uses: ./.github/workflows/portable-profile.yml
@@ -38,7 +41,9 @@ jobs:
       sizes: small default
       dacapo: fop
       stock-jdk: true
-      configs: none cross-jsa test-jsa
+      configs: none base-jsa cross-jsa test-jsa
+      repeats: 5
+      rounds: '10'
 
   batik:
     uses: ./.github/workflows/portable-profile.yml
@@ -52,12 +57,13 @@ jobs:
       record-command: |
         command -v xvfb-run || { sudo apt-get update -q && sudo apt-get install -y -q xvfb; }
         xvfb-run -a mvn -B -q --no-transfer-progress clean install -P portable-profile
-      sizes: small default large
+      sizes: small default
+      cross-sizes: small default large
       dacapo: batik
-      # 30 rounds of large could pass the 6-hour job limit.
-      size-rounds: large=5
       stock-jdk: true
-      configs: none cross-jsa test-jsa
+      configs: none base-jsa cross-jsa test-jsa
+      repeats: 5
+      rounds: '10'
 
   biojava:
     uses: ./.github/workflows/portable-profile.yml
@@ -70,12 +76,15 @@ jobs:
       record-command: >-
         mvn -B -q --no-transfer-progress install -DskipTests -pl biojava-aa-prop -am &&
         mvn -B -q --no-transfer-progress clean test -P portable-profile -pl biojava-core,biojava-aa-prop
-      sizes: small default large
+      sizes: small default
+      cross-sizes: small default large
       dacapo: biojava
       # All inputs (largest 244 MB); its cache key is not a prefix of the dacapo-invariance cache, which lacks large.
       dacapo-fetch-args: --max-mb 2000
       stock-jdk: true
-      configs: none cross-jsa test-jsa
+      configs: none base-jsa cross-jsa test-jsa
+      repeats: 5
+      rounds: '10'
 
   h2:
     uses: ./.github/workflows/portable-profile.yml
@@ -85,9 +94,10 @@ jobs:
       submodule: h2-dacapo/h2database
       modules: h2
       record-command: mvn -B -q --no-transfer-progress -f h2/pom.xml clean test -P portable-profile
-      sizes: small default large
+      sizes: small default
+      cross-sizes: small default large
       dacapo: h2
-      # 30 rounds of large could pass the 6-hour job limit.
-      size-rounds: large=5
       stock-jdk: true
-      configs: none cross-jsa test-jsa
+      configs: none base-jsa cross-jsa test-jsa
+      repeats: 5
+      rounds: '10'
