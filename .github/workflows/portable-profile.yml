@@ -3,7 +3,7 @@ name: portable profile (reusable)
 # For one project:
 #   profile job        record its own test-suite profile once on the portable-profile JDK and merge it
 #                      (portable-profile/merge_profiles.py); every size job gets the same merged profile
-#   one job per size   build the workload, take the class list of one run at base-jsa-size, filter the profile to
+#   one job per size   build the workload, take the class list of one run at that size, filter the profile to
 #                      it (filter_profile.py), dump base-profile-jsa (list + profile) and, if base-jsa, base-jsa
 #                      (list only); time none and each JSA in fresh JVMs (time_workload.py, rounds or size-rounds)
 #                      and log where the JIT effort goes (diag_workload.py)
@@ -48,9 +48,9 @@ on:
         type: boolean
         default: true
       base-jsa-size:
-        description: Workload size whose class list base-jsa and base-profile-jsa are created from
+        description: Workload size whose class list base-jsa and base-profile-jsa are created from; empty for the size being timed
         type: string
-        default: default
+        default: ''
       dacapo:
         description: DaCapo benchmark whose files fetch_dacapo.py puts in $DACAPO_DIR; empty for none
         type: string
@@ -150,7 +150,7 @@ jobs:
     env:
       EXP: ${{ inputs.experiment-dir }}
       SIZE: ${{ matrix.size }}
-      BASE_SIZE: ${{ inputs.base-jsa-size }}
+      BASE_SIZE: ${{ inputs.base-jsa-size || matrix.size }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -210,7 +210,7 @@ jobs:
       # base-profile-jsa is base-jsa's class list plus the profile's facts for those classes only (filter_profile.py),
       # so the two archives hold the same classes and differ only in training data. Its dump must log the facts it
       # read: a dump that cannot read the profile still writes an archive.
-      - name: Create base-profile-jsa${{ inputs.base-jsa && ' and base-jsa' || '' }} from the class list of one ${{ inputs.base-jsa-size }} run
+      - name: Create base-profile-jsa${{ inputs.base-jsa && ' and base-jsa' || '' }} from the class list of one ${{ inputs.base-jsa-size || matrix.size }} run
         working-directory: ${{ inputs.experiment-dir }}
         run: |
           set -o pipefail
