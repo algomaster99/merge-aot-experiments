@@ -2,7 +2,9 @@
 project would ship: methods of the project's main classes and of JDK classes. Anything else (JUnit, surefire,
 test classes, dependency jars, runtime proxies) is dropped.
 Per method: the methods any test JVM ran; per branch, the taken share averaged over the test JVMs that ran it
-(always = 100%, never = 0%); null_seen sites from any test JVM.
+(always = 100%, never = 0%); null_seen sites, calls, exception handlers and switch cases from any test JVM.
+Per type check or virtual call: the classes all test JVMs saw together, or "polymorphic" if one JVM says so, if they
+are more than TypeProfileWidth, or if one of them is dropped (naming only the rest would say the site saw no other).
 Also writes the same profile without the JDK methods (OUT with -nojdk before the suffix).
 
 Usage: python3 merge_profiles.py --jdk JDK_HOME --out OUT TARGET [TARGET ...]
@@ -25,6 +27,14 @@ jdk = {l.strip().removesuffix(".class") for l in listing.splitlines() if l.endsw
 app = {str(c.relative_to(t / "classes").with_suffix("")) for t in args.targets for c in (t / "classes").rglob("*.class")}
 keep = app | jdk
 owner = lambda method: method.split(".", 1)[0]  # "a/B.m(I)V" -> "a/B"
+WIDTH = 2  # HotSpot's default TypeProfileWidth: the most classes it records per site
+
+
+def shippable(cls):
+    """Whether a class named by a fact is a project or JDK class. An array ("[La/B;", "[I") counts as its element."""
+    element = cls.lstrip("[")
+    return element[1:-1] in keep if cls[0] == "[" and element[0] == "L" else cls[0] == "[" or cls in keep
+
 
 # A branch's taken share: always = 100, never = 0, mixed P% = P (50 without P%).
 share = lambda fact, rest: {"always": 100, "never": 0}.get(fact, int(rest[0].rstrip("%")) if rest else 50)
@@ -37,7 +47,22 @@ def branch_line(bci, shares):
     return f"    @{bci} branch {fact}"
 
 
+def classes_line(bci, kind, classes):
+    """One type check or virtual call line from the classes any test JVM saw; None stands for "polymorphic"."""
+    if None in classes or len(classes) > WIDTH or not all(map(shippable, classes)):
+        return f"    @{bci} {kind} polymorphic"
+    return f"    @{bci} {kind} classes {' '.join(sorted(classes))}"
+
+
+def switch_line(bci, cases):
+    """One switch line from the cases any test JVM ran."""
+    return f"    @{bci} switch hit {' '.join(sorted(cases, key=lambda c: (c == 'default', c != 'default' and int(c))))}"
+
+
 branches, nulls = {}, {}  # method -> {bci: [taken share per JVM]}; method -> {(bci, kind)}
+sites, switches = {}, {}  # method -> {(bci, kind): {class or None}}; method -> {bci: {case}}
+ran = {}  # method -> {(bci, "call reached" or "handler entered")}
+unknown = set()  # facts this script does not know
 for t in args.targets:
     method = None
     for line in (l for l in (t / "portable.profile").read_text().splitlines() if l.strip()):
@@ -48,20 +73,38 @@ for t in args.targets:
                 continue
             branches.setdefault(method, {})
             nulls.setdefault(method, set())
+            sites.setdefault(method, {})
+            switches.setdefault(method, {})
+            ran.setdefault(method, set())
             continue
         if method is None:
             continue
         bci, kind, fact, *rest = line.split()
+        bci = int(bci[1:])
         if kind == "branch":
-            branches[method].setdefault(int(bci[1:]), []).append(share(fact, rest))
+            branches[method].setdefault(bci, []).append(share(fact, rest))
         elif fact == "null_seen":
-            nulls[method].add((int(bci[1:]), kind))
+            nulls[method].add((bci, kind))
+        elif fact in ("classes", "polymorphic"):
+            sites[method].setdefault((bci, kind), set()).update(rest if fact == "classes" else [None])
+        elif (kind, fact) == ("switch", "hit"):
+            switches[method].setdefault(bci, set()).update(rest)
+        elif (kind, fact) in (("call", "reached"), ("handler", "entered")):
+            ran[method].add((bci, f"{kind} {fact}"))
+        else:
+            unknown.add(f"{kind} {fact}")
+if unknown:
+    raise SystemExit(f"unknown facts: {', '.join(sorted(unknown))}")
 
 
 def facts(m):
-    lines = {b: branch_line(b, s) for b, s in branches[m].items()}
-    lines.update({b: f"    @{b} {k} null_seen" for b, k in nulls[m]})
-    return [lines[b] for b in sorted(lines)]
+    """The method's fact lines by bci. A bci can have several: null_seen and classes, or a handler and its first bytecode."""
+    lines = [(b, 0, branch_line(b, s)) for b, s in branches[m].items()]
+    lines += [(b, 0, f"    @{b} {k} null_seen") for b, k in nulls[m]]
+    lines += [(b, 1, classes_line(b, k, c)) for (b, k), c in sites[m].items()]
+    lines += [(b, 1, switch_line(b, c)) for b, c in switches[m].items()]
+    lines += [(b, 2, f"    @{b} {what}") for b, what in ran[m]]
+    return [line for *_, line in sorted(lines)]
 
 
 def write(path, methods):
@@ -76,7 +119,9 @@ def write(path, methods):
                 lines += [m, *facts(m)]
     path.write_text("\n".join(lines) + "\n")
     print(f"{path}: " + ", ".join(f"{len(v)} {k}" for k, v in sections.items()) +
-          f" methods; {sum(len(branches[m]) for m in methods)} branches, {sum(len(nulls[m]) for m in methods)} null_seen sites")
+          f" methods; {sum(len(branches[m]) for m in methods)} branches, {sum(len(nulls[m]) for m in methods)} null_seen sites, "
+          f"{sum(len(sites[m]) for m in methods)} class sites, {sum(len(switches[m]) for m in methods)} switches, "
+          f"{sum(len(ran[m]) for m in methods)} calls and handlers")
 
 
 args.out.parent.mkdir(parents=True, exist_ok=True)
