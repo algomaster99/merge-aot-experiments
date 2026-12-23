@@ -11,6 +11,9 @@ name: portable profile (reusable)
 #   base-profile-jsa   the same                                           the tests' profile, for the listed classes
 #   test-jsa           the tests, the same list for every size            -
 #   test-profile-jsa   the same                                           the tests' profile, for the listed classes
+# With profile-from: workload, the tests do not run: the workload run that writes base-jsa's class list also records the
+# profile of base-profile-jsa. That one short run profiles less code than a test suite: a branch or call it did not
+# profile has no fact, and C2 takes it as never run.
 # The tests' list is not filtered by name: the dump skips each class that is not on the workload's class path.
 # Call it once per run: the profile artifact is named after the project.
 #
@@ -48,6 +51,10 @@ on:
         description: Space-separated workload sizes to time, e.g. "small default large"
         type: string
         required: true
+      profile-from:
+        description: What records the profile, "tests" (the project's test suite) or "workload" (one run of base-jsa-size)
+        type: string
+        default: tests
       configs:
         description: Space-separated configurations to time (see the top of this file)
         type: string
@@ -79,7 +86,7 @@ on:
       jdk-url:
         description: The portable-profile JDK
         type: string
-        default: https://github.com/algomaster99/jdk/releases/download/jdk-aot-portable-profile-a83a9bd53d4/jdk-aot-portable-profile-a83a9bd53d4.tar.gz
+        default: https://github.com/algomaster99/jdk/releases/download/jdk-aot-portable-profile-0fec7231144/jdk-aot-portable-profile-0fec7231144.tar.gz
 
 jobs:
   sizes:
@@ -94,6 +101,7 @@ jobs:
 
   # The tests run once; every size job times the same merged profile.
   profile:
+    if: inputs.profile-from == 'tests'
     runs-on: ubuntu-latest
     env:
       EXP: ${{ inputs.experiment-dir }}
@@ -163,6 +171,8 @@ jobs:
 
   timing:
     needs: [sizes, profile]
+    # profile is skipped with profile-from: workload
+    if: ${{ !cancelled() && needs.sizes.result == 'success' && (needs.profile.result == 'success' || inputs.profile-from == 'workload') }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -173,6 +183,7 @@ jobs:
       SIZE: ${{ matrix.size }}
       BASE_SIZE: ${{ inputs.base-jsa-size || matrix.size }}
       CONFIGS: ${{ inputs.configs }}
+      PROFILE_FROM: ${{ inputs.profile-from }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -220,6 +231,7 @@ jobs:
           echo "DACAPO_DIR=$RUNNER_TEMP/dacapo" >> "$GITHUB_ENV"
 
       - name: Download the tests' profile and class list
+        if: inputs.profile-from == 'tests'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ inputs.name }}-profile
@@ -236,7 +248,7 @@ jobs:
         working-directory: ${{ inputs.experiment-dir }}
         run: |
           set -o pipefail
-          mkdir -p out
+          mkdir -p out profiles
           if ! ${{ inputs.base-jsa }}; then CONFIGS=" $CONFIGS "; CONFIGS=${CONFIGS/ base-jsa / }; echo "CONFIGS=$CONFIGS" >> "$GITHUB_ENV"; fi
           has() { [[ " $CONFIGS " == *" $1 "* ]]; }
           # dump LIST ARCHIVE [FLAG...]: profiles/ARCHIVE from profiles/LIST, log in out/dump-ARCHIVE.log
@@ -254,12 +266,14 @@ jobs:
                        fi; }
           if has base-jsa || has base-profile-jsa; then
             mapfile -t app < <(bash workload.sh args "$BASE_SIZE")
-            java -XX:DumpLoadedClassList="profiles/$BASE_SIZE.classlist" "${app[@]}" > /dev/null
+            record=()
+            if [ "$PROFILE_FROM" = workload ]; then record=(-XX:PortableProfileOutput=profiles/merged.profile); fi
+            java -XX:DumpLoadedClassList="profiles/$BASE_SIZE.classlist" "${record[@]}" "${app[@]}" > /dev/null
             archives base "$BASE_SIZE.classlist"
           fi
           archives test test.classlist
           { echo "### ${{ inputs.name }} archives ($SIZE job)"
-            echo "base: class list of one $BASE_SIZE run; test: class list of the tests"
+            echo "base: class list of one $BASE_SIZE run; test: class list of the tests; profile recorded from: $PROFILE_FROM"
             if [ -f out/filter.log ]; then sed 's|^profiles/||' out/filter.log; fi
             echo; echo "| archive | MB | classes skipped, not on the class path | platform-loader classes | app-loader classes | MethodTrainingData |"
             echo "|---|---|---|---|---|---|"
@@ -281,7 +295,7 @@ jobs:
           python3 -m pip install --quiet scipy  # Wilcoxon p-values
           ONLY=$(echo $CONFIGS | tr ' ' ,) python3 portable-profile/time_workload.py "$EXP" | tee "$EXP/out/timing-$SIZE.log"
           { echo "### ${{ inputs.name }} $SIZE, $ROUNDS rounds"
-            echo "base: class list of one $BASE_SIZE run; test: class list of the tests"
+            echo "base: class list of one $BASE_SIZE run; test: class list of the tests; profile recorded from: $PROFILE_FROM"
             echo '```'; grep -E "^(speedup|paired) " "$EXP/out/timing-$SIZE.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       # Compile time and methods per tier (-XX:+CITime) and uncommon traps, 3 runs per config

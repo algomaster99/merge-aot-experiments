@@ -1,5 +1,5 @@
 """Keep only the profile's methods whose class is in a class list, so a dump with both loads no class the list lacks.
-A type check or virtual call that saw a class outside the list becomes "polymorphic": naming only the other classes
+A type check or virtual call that saw a class outside the list becomes "classes=many": naming only the other classes
 would say the site saw no other.
 
 Usage: python3 filter_profile.py PROFILE CLASSLIST OUT
@@ -31,12 +31,14 @@ for line in (l for l in profile.read_text().splitlines() if l.strip()):
         if keep:
             lines.append(line)
     elif keep:  # a fact of a kept method
-        bci, kind, fact, *rest = line.split()
-        level = [rest.pop(0)] if kind == "virtual_call" and fact == "classes" else []
-        if fact == "classes" and not all(map(listed, rest)):
-            line = " ".join([f"    {bci} {kind} polymorphic", *level])
+        attributes = line.split()[2:]
+        named = [c for a in attributes for c in a.split("=", 1)[1].split(",")
+                 if a.startswith(("classes=", "dominant=")) and c != "many"]
+        if not all(map(listed, named)):
+            head = [a for a in line.split() if not a.startswith(("classes=", "dominant="))]
+            line = "    " + " ".join([*head, "classes=many"])
             widened += 1
         lines.append(line)
 out.write_text("\n".join(lines) + "\n")
 print(f"{out}: kept {kept} methods of classes in {classlist.name} ({len(classes)} classes), dropped {dropped}; "
-      f"{widened} class sites made polymorphic")
+      f"{widened} class sites made classes=many")

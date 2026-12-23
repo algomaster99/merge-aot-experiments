@@ -1,11 +1,14 @@
 """Merge the profiles that the tests write (one portable.profile per module target directory) into the one the
 project would ship: methods of the project's main classes and of JDK classes. Anything else (JUnit, surefire,
 test classes, dependency jars, runtime proxies) is dropped.
-Per method: the methods any test JVM ran; per branch, the taken share averaged over the test JVMs that ran it
-(always = 100%, never = 0%); null_seen sites, calls, exception handlers and switch cases from any test JVM.
-Per type check or virtual call: the classes all test JVMs saw together, or "polymorphic" if one JVM says so, if they
-are more than TypeProfileWidth, or if one of them is dropped (naming only the rest would say the site saw no other).
-Per call, virtual or not: the highest level (rarely, sometimes, often) any test JVM saw.
+Per method: the methods any test JVM ran, with one line per bytecode of attr=value facts (see portableProfiles.hpp):
+taken=     the taken share averaged over the test JVMs that ran the branch (always = 100%, never = 0%)
+freq=      the highest level (rarely, sometimes, often) any test JVM saw
+null=yes   if any test JVM saw null
+classes=   the classes all test JVMs saw together, or "many" if one JVM says so, if they are more than
+           TypeProfileWidth, or if one of them is dropped (naming only the rest would say the site saw no other);
+           left out if a test JVM ran the call without recording a class
+dominant=  with classes=many, the class that dominated the call in every test JVM that ran it
 Also writes the same profile without the JDK methods (OUT with -nojdk before the suffix).
 
 Usage: python3 merge_profiles.py --jdk JDK_HOME --out OUT TARGET [TARGET ...]
@@ -38,35 +41,33 @@ def shippable(cls):
     return element[1:-1] in keep if cls[0] == "[" and element[0] == "L" else cls[0] == "[" or cls in keep
 
 
-# A branch's taken share: always = 100, never = 0, mixed P% = P (50 without P%).
-share = lambda fact, rest: {"always": 100, "never": 0}.get(fact, int(rest[0].rstrip("%")) if rest else 50)
+MANY, UNRECORDED = "many", None  # for classes=many, and for a call without classes=
 
 
-def branch_line(bci, shares):
-    """One branch line from the taken shares the test JVMs saw, averaged."""
+def share(taken):
+    """A branch's taken share in percent."""
+    return {"always": 100, "never": 0}.get(taken) if taken in ("always", "never") else int(taken.rstrip("%"))
+
+
+def taken_value(shares):
+    """The taken= value from the shares the test JVMs saw, averaged."""
     p = round(sum(shares) / len(shares))
-    fact = "always" if p == 100 and min(shares) == 100 else "never" if p == 0 and max(shares) == 0 else f"mixed {min(max(p, 1), 99)}%"
-    return f"    @{bci} branch {fact}"
+    return "always" if min(shares) == 100 else "never" if max(shares) == 0 else f"{min(max(p, 1), 99)}%"
 
 
-def classes_line(bci, kind, classes, level):
-    """One type check or virtual call line from the classes any test JVM saw; None stands for "polymorphic"."""
-    level = f" {level}" if level else ""  # only virtual calls have one
-    if None in classes or len(classes) > WIDTH or not all(map(shippable, classes)):
-        return f"    @{bci} {kind} polymorphic{level}"
-    return f"    @{bci} {kind} classes{level} {' '.join(sorted(classes))}"
+def class_attributes(kind, classes, dominant):
+    """The classes= and dominant= attributes from the classes any test JVM saw (or MANY, UNRECORDED).
+    dominant holds each test JVM's dominant class, or None for a JVM without one."""
+    if UNRECORDED not in classes and MANY not in classes and len(classes) <= WIDTH and all(map(shippable, classes)):
+        return [f"classes={','.join(sorted(classes))}"]
+    if kind == "virtual_call" and len(dominant) == 1 and None not in dominant and shippable(*dominant):
+        return ["classes=many", f"dominant={next(iter(dominant))}"]
+    return [] if UNRECORDED in classes else ["classes=many"]
 
 
-def switch_line(bci, cases):
-    """One switch line from the cases any test JVM ran."""
-    return f"    @{bci} switch hit {' '.join(sorted(cases, key=lambda c: (c == 'default', c != 'default' and int(c))))}"
-
-
-branches, nulls = {}, {}  # method -> {bci: [taken share per JVM]}; method -> {(bci, kind)}
-sites, switches = {}, {}  # method -> {(bci, kind): {class or None}}; method -> {bci: {case}}
-ran = {}  # method -> {(bci, "call reached" or "handler entered")}
-levels = {}  # method -> {(bci, kind): highest level any test JVM saw}
-unknown = set()  # facts this script does not know
+ATTRIBUTES = {"branch": {"taken"}, "call": {"freq"}, "virtual_call": {"freq", "classes", "dominant"},
+              "type_check": {"null", "classes"}}
+merged = {}  # method -> {(bci, kind): {"taken": [share per JVM], "freq": level, "null": bool, "classes": set, "dominant": set}}
 for t in args.targets:
     method = None
     for line in (l for l in (t / "portable.profile").read_text().splitlines() if l.strip()):
@@ -75,47 +76,39 @@ for t in args.targets:
             if owner(method) not in keep:
                 method = None
                 continue
-            branches.setdefault(method, {})
-            nulls.setdefault(method, set())
-            sites.setdefault(method, {})
-            switches.setdefault(method, {})
-            ran.setdefault(method, set())
-            levels.setdefault(method, {})
+            merged.setdefault(method, {})
             continue
         if method is None:
             continue
-        bci, kind, fact, *rest = line.split()
-        bci = int(bci[1:])
-        if kind in ("call", "virtual_call") and fact != "null_seen":
-            if not rest or rest[0] not in LEVELS:
-                raise SystemExit(f"{t}: no call level in: {line.strip()} (profile from an older JDK?)")
-            level, *rest = rest
-            levels[method][bci, kind] = max(level, levels[method].get((bci, kind), level), key=LEVELS.index)
-        if kind == "branch":
-            branches[method].setdefault(bci, []).append(share(fact, rest))
-        elif fact == "null_seen":
-            nulls[method].add((bci, kind))
-        elif fact in ("classes", "polymorphic"):
-            sites[method].setdefault((bci, kind), set()).update(rest if fact == "classes" else [None])
-        elif (kind, fact) == ("switch", "hit"):
-            switches[method].setdefault(bci, set()).update(rest)
-        elif (kind, fact) in (("call", "reached"), ("handler", "entered")):
-            ran[method].add((bci, f"{kind} {fact}"))
-        else:
-            unknown.add(f"{kind} {fact}")
-if unknown:
-    raise SystemExit(f"unknown facts: {', '.join(sorted(unknown))}")
+        bci, kind, *attributes = line.split()
+        a = dict(x.split("=", 1) for x in attributes if "=" in x)
+        if len(a) != len(attributes) or not a or not a.keys() <= ATTRIBUTES.get(kind, set()):
+            raise SystemExit(f"{t}: not a known fact: {line.strip()} (profile from another JDK build?)")
+        site = merged[method].setdefault((int(bci[1:]), kind), {"taken": [], "freq": None, "null": False,
+                                                                "classes": set(), "dominant": set()})
+        if "taken" in a:
+            site["taken"].append(share(a["taken"]))
+        if "freq" in a:
+            site["freq"] = max(a["freq"], site["freq"] or a["freq"], key=LEVELS.index)
+        site["null"] |= "null" in a
+        seen = a["classes"].split(",") if "classes" in a else [UNRECORDED] if kind == "virtual_call" else []
+        site["classes"].update(seen)
+        if kind == "virtual_call":
+            # With two classes, the profile does not say which one dominates.
+            only = seen[0] if len(seen) == 1 and seen[0] != MANY else None
+            site["dominant"].add(a.get("dominant", only))
 
 
 def facts(m):
-    """The method's fact lines by bci. A bci can have several: null_seen and classes, or a handler and its first bytecode."""
-    lines = [(b, 0, branch_line(b, s)) for b, s in branches[m].items()]
-    lines += [(b, 0, f"    @{b} {k} null_seen") for b, k in nulls[m]]
-    lines += [(b, 1, classes_line(b, k, c, levels[m].get((b, k)))) for (b, k), c in sites[m].items()]
-    lines += [(b, 1, switch_line(b, c)) for b, c in switches[m].items()]
-    lines += [(b, 2, f"    @{b} {what}" + (f" {levels[m][b, 'call']}" if what == "call reached" else ""))
-              for b, what in ran[m]]
-    return [line for *_, line in sorted(lines)]
+    """The method's fact lines by bci."""
+    lines = []
+    for (bci, kind), site in sorted(merged[m].items()):
+        values = [f"taken={taken_value(site['taken'])}"] if site["taken"] else []
+        values += [f"freq={site['freq']}"] if site["freq"] else []
+        values += ["null=yes"] if site["null"] else []
+        values += class_attributes(kind, site["classes"], site["dominant"]) if site["classes"] else []
+        lines.append(f"    @{bci} {kind} {' '.join(values)}")
+    return lines
 
 
 def write(path, methods):
@@ -130,11 +123,10 @@ def write(path, methods):
                 lines += [m, *facts(m)]
     path.write_text("\n".join(lines) + "\n")
     print(f"{path}: " + ", ".join(f"{len(v)} {k}" for k, v in sections.items()) +
-          f" methods; {sum(len(branches[m]) for m in methods)} branches, {sum(len(nulls[m]) for m in methods)} null_seen sites, "
-          f"{sum(len(sites[m]) for m in methods)} class sites, {sum(len(switches[m]) for m in methods)} switches, "
-          f"{sum(len(ran[m]) for m in methods)} calls and handlers")
+          " methods; " + ", ".join(f"{sum(k == kind for m in methods for _, k in merged[m])} {kind}" for kind in ATTRIBUTES) +
+          " facts")
 
 
 args.out.parent.mkdir(parents=True, exist_ok=True)
-write(args.out, branches)
-write(OUT_NOJDK, [m for m in branches if owner(m) in app])
+write(args.out, merged)
+write(OUT_NOJDK, [m for m in merged if owner(m) in app])
