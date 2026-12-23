@@ -1,0 +1,281 @@
+name: Maven class list (reusable)
+
+# How much does a class list that a Maven package publishes speed up a run on a stock JDK? For one project:
+#   classlist job      run its own tests once, recording the classes they load, and make the list the package would
+#                      publish (merge_classlists.py: no JDK classes, no custom-loader classes)
+#   timing jobs        repeats jobs per size, usually on different machines: build the workload, dump the archive and
+#                      time both configs in fresh JVMs (time_workload.py); the first job of each size also logs where the
+#                      JIT effort goes (diag_workload.py)
+#   combine job        compare the repeats of each size (combine_repeats.py)
+#   config     class list
+#   none       (the JDK's default CDS archive)
+#   test-jsa   the JDK's lib/classlist + the published list, the same for every size
+# Everything runs on stock Temurin 25. An archive of our own replaces the default one, so test-jsa starts from the list
+# the default one is made from. The dump skips each class that is not on the workload's class path, e.g. JUnit's.
+# Nothing is recorded from the workload itself. All timed runs get jvm-flags: with -XX:-BackgroundCompilation a thread
+# that requests a compile waits for it, so the times do not depend on when a background compile happens to finish.
+# Call it once per run: the class list artifact is named after the project.
+#
+# The experiment directory provides:
+#   build.sh               compiles the project and builds what the workload runs, and prepares its data
+#   workload.sh classpath  prints the class path the workload runs with; the archive is dumped with it
+#   workload.sh args SIZE  prints the arguments of one run, one per line; runs start in the experiment directory
+#                          and their stdout must be the same in every run
+# With dacapo set, fetch_dacapo.py puts that benchmark's DaCapo files in $DACAPO_DIR first.
+
+on:
+  workflow_call:
+    inputs:
+      name:
+        description: Project name, e.g. zxing
+        type: string
+        required: true
+      experiment-dir:
+        description: Directory with build.sh and workload.sh, e.g. zxing-experiment
+        type: string
+        required: true
+      submodule:
+        description: Path of the project submodule, a fork whose `class-list` Maven profile writes target/test.classlist per module
+        type: string
+        required: true
+      modules:
+        description: Space-separated module directories in the submodule whose tests give the class list
+        type: string
+        default: '.'
+      record-command:
+        description: Command run in the submodule that runs the tests and writes each module's target/test.classlist
+        type: string
+        default: mvn -B -q --no-transfer-progress clean test -P class-list
+      sizes:
+        description: Space-separated workload sizes to time, e.g. "small default large"
+        type: string
+        required: true
+      jvm-flags:
+        description: Space-separated JVM flags of every timed and diagnosed run, in both configurations
+        type: string
+        default: -XX:-BackgroundCompilation
+      dacapo:
+        description: DaCapo benchmark whose files fetch_dacapo.py puts in $DACAPO_DIR; empty for none
+        type: string
+        default: ''
+      dacapo-fetch-args:
+        description: Extra fetch_dacapo.py options, e.g. --max-mb 2000
+        type: string
+        default: ''
+      repeats:
+        description: Jobs per size. Each builds the workload, dumps the archive and times the rounds anew, usually on another machine. The class list is the same in all.
+        type: number
+        default: 3
+      rounds:
+        description: Timed rounds per configuration in each job (plus one discarded warm-up round)
+        type: string
+        default: '10'
+      size-rounds:
+        description: Space-separated SIZE=ROUNDS overrides of rounds for long sizes, e.g. "large=2"
+        type: string
+        default: ''
+
+jobs:
+  sizes:
+    runs-on: ubuntu-latest
+    outputs:
+      list: ${{ steps.list.outputs.list }}
+      repeats: ${{ steps.list.outputs.repeats }}
+    steps:
+      - id: list
+        env:
+          SIZES: ${{ inputs.sizes }}
+        run: |
+          echo "list=$(jq -cn --arg s "$SIZES" '$s | split(" ") | map(select(length > 0))')" >> "$GITHUB_OUTPUT"
+          echo "repeats=$(jq -cn '[range(1; ${{ inputs.repeats }} + 1)]')" >> "$GITHUB_OUTPUT"
+
+  # The tests run once; every timing job uses the same list.
+  classlist:
+    runs-on: ubuntu-latest
+    env:
+      EXP: ${{ inputs.experiment-dir }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: false
+
+      - name: Init the project submodule
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init -- "${{ inputs.submodule }}"
+
+      - name: Set up stock JDK 25
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Cache Maven dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-maven-${{ inputs.name }}-${{ hashFiles(format('{0}/**/pom.xml', inputs.submodule)) }}
+          restore-keys: |
+            ${{ runner.os }}-maven-${{ inputs.name }}-
+            ${{ runner.os }}-maven-
+
+      - name: Record the classes the tests load
+        working-directory: ${{ inputs.submodule }}
+        run: |
+          ${{ inputs.record-command }}
+
+      - name: Make the class list to publish
+        run: |
+          set -o pipefail
+          lists=$(for m in ${{ inputs.modules }}; do echo "${{ inputs.submodule }}/$m/target/test.classlist"; done)
+          python3 classlist/merge_classlists.py "$JAVA_HOME" "$EXP/classlists/test.classlist" $lists | tee merge.log
+          { echo "### ${{ inputs.name }} class list"; echo '```'; cat merge.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.name }}-classlist
+          path: ${{ inputs.experiment-dir }}/classlists/test.classlist
+          if-no-files-found: error
+
+  timing:
+    needs: [sizes, classlist]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        size: ${{ fromJSON(needs.sizes.outputs.list) }}
+        repeat: ${{ fromJSON(needs.sizes.outputs.repeats) }}
+    env:
+      EXP: ${{ inputs.experiment-dir }}
+      SIZE: ${{ matrix.size }}
+      CONFIGS: none test-jsa
+      JVM_FLAGS: ${{ inputs.jvm-flags }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: false
+
+      - name: Init the project submodule
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init -- "${{ inputs.submodule }}"
+
+      - name: Set up stock JDK 25
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Cache Maven dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-maven-${{ inputs.name }}-${{ hashFiles(format('{0}/**/pom.xml', inputs.submodule)) }}
+          restore-keys: |
+            ${{ runner.os }}-maven-${{ inputs.name }}-
+            ${{ runner.os }}-maven-
+
+      - name: Cache DaCapo files
+        if: inputs.dacapo != ''
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/dacapo
+          key: dacapo-23.11-MR2-${{ inputs.dacapo }}-${{ hashFiles('classlist/fetch_dacapo.py') }}-${{ inputs.dacapo-fetch-args }}
+
+      - name: Fetch DaCapo files
+        if: inputs.dacapo != ''
+        run: |
+          python3 classlist/fetch_dacapo.py "$RUNNER_TEMP/dacapo" "${{ inputs.dacapo }}" ${{ inputs.dacapo-fetch-args }}
+          echo "DACAPO_DIR=$RUNNER_TEMP/dacapo" >> "$GITHUB_ENV"
+
+      - name: Download the class list
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.name }}-classlist
+          path: ${{ inputs.experiment-dir }}/classlists
+
+      - name: Build the workload
+        working-directory: ${{ inputs.experiment-dir }}
+        run: bash build.sh
+
+      - name: Create the archive from the class list
+        working-directory: ${{ inputs.experiment-dir }}
+        run: |
+          set -o pipefail
+          mkdir -p out
+          { lscpu; java -version 2>&1; } | tee out/machine.txt
+          java -Xshare:on -version  # fails if this JDK has no usable default archive, which none runs with
+          java -Xshare:dump -XX:+AOTClassLinking -XX:SharedClassListFile="$JAVA_HOME/lib/classlist" \
+            -XX:ExtraSharedClassListFile=classlists/test.classlist -XX:SharedArchiveFile=classlists/test.jsa \
+            -Xlog:aot -cp "$(bash workload.sh classpath)" > out/dump-test.jsa.log || { tail -50 out/dump-test.jsa.log; exit 1; }
+          n() { grep -o "$1 *= *[0-9]*" out/dump-test.jsa.log | tail -1 | grep -o '[0-9]*$'; }
+          { echo "### ${{ inputs.name }} archive ($SIZE, job ${{ matrix.repeat }})"
+            echo "| MB | default archive MB | classes skipped, not on the class path | platform-loader classes | app-loader classes |"
+            echo "|---|---|---|---|---|"
+            echo "| $(($(stat -c %s classlists/test.jsa) / 1000000)) | $(($(stat -c %s "$JAVA_HOME/lib/server/classes.jsa") / 1000000)) | $(grep -c 'Preload Warning: Cannot find' out/dump-test.jsa.log || true) | $(n 'Platform loader initiated classes') | $(n 'App      loader initiated classes') |"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Time ${{ matrix.size }}
+        env:
+          ROUNDS: ${{ inputs.rounds }}
+          SIZE_ROUNDS: ${{ inputs.size-rounds }}
+        run: |
+          set -o pipefail
+          for kv in $SIZE_ROUNDS; do if [ "${kv%%=*}" = "$SIZE" ]; then ROUNDS=${kv#*=}; fi; done
+          export ROUNDS
+          python3 -m pip install --quiet scipy  # Wilcoxon p-values
+          ONLY=$(echo $CONFIGS | tr ' ' ,) python3 classlist/time_workload.py "$EXP" | tee "$EXP/out/timing-$SIZE.log"
+          { echo "### ${{ inputs.name }} $SIZE, job ${{ matrix.repeat }}, $ROUNDS rounds"
+            echo "JVM flags of every run: $JVM_FLAGS"
+            echo '```'; grep -E "^(speedup|paired) " "$EXP/out/timing-$SIZE.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      # Compile time and methods per tier (-XX:+CITime) and uncommon traps, 3 runs per config; 1 for the long sizes in
+      # size-rounds
+      - name: Diagnose ${{ matrix.size }} (JIT time, compiles, traps)
+        if: matrix.repeat == 1
+        env:
+          SIZE_ROUNDS: ${{ inputs.size-rounds }}
+        run: |
+          set -o pipefail
+          export REPS=3
+          for kv in $SIZE_ROUNDS; do if [ "${kv%%=*}" = "$SIZE" ]; then REPS=1; fi; done
+          python3 classlist/diag_workload.py "$EXP" $CONFIGS | tee "$EXP/out/diag-$SIZE.log"
+          { echo "### ${{ inputs.name }} $SIZE diagnostics"; echo '```'; cat "$EXP/out/diag-$SIZE.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ${{ inputs.name }}-${{ matrix.size }}-r${{ matrix.repeat }}
+          # Two paths, so that the artifact keeps the out/ directory, where combine_repeats.py looks.
+          path: |
+            ${{ inputs.experiment-dir }}/out/
+            ${{ inputs.experiment-dir }}/classlists/*.classlist
+
+  # Runs even if some timing jobs failed; the table says which are missing.
+  combine:
+    needs: timing
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ${{ inputs.name }}-*-r*
+          path: repeats
+
+      - name: Compare the repeats
+        run: |
+          set -o pipefail
+          python3 -m pip install --quiet scipy
+          python3 classlist/combine_repeats.py "${{ inputs.name }}" repeats | tee repeats.md
+          cat repeats.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.name }}-repeats
+          path: repeats.md
