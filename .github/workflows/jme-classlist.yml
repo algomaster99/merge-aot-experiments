@@ -1,0 +1,48 @@
+name: jme class list
+
+# What the class list of jMonkeyEngine's own tests gives on DaCapo jme's workload sizes, on stock JDK 25, through the
+# reusable maven-classlist.yml:
+#   none       the JDK's default CDS archive
+#   test-jsa   an archive of the JDK's default classes and the non-JDK classes jMonkeyEngine's own tests loaded
+# jMonkeyEngine is 3.5.0 (fork algomaster99/jmonkeyengine, branch dacapo-invariance: 8ab3d24e + DaCapo's jme.patch);
+# jme-dacapo/ has build.sh, workload.sh and the JmeDirect launcher.
+
+on:
+  pull_request:
+    paths:
+      - 'jme-dacapo/**'
+      - 'classlist/**'
+      - '.github/workflows/jme-classlist.yml'
+      - '.github/workflows/maven-classlist.yml'
+  workflow_dispatch:
+    inputs:
+      sizes:
+        description: Space-separated workload sizes to time (DaCapo's jme has small, default and large)
+        default: small default large
+      rounds:
+        description: Timed rounds per configuration in each of the 3 jobs (plus one discarded warm-up round)
+        default: '10'
+      large-rounds:
+        description: Timed rounds per configuration in each of the 3 jobs for large (20 times the frames of default)
+        default: '2'
+
+jobs:
+  jme:
+    uses: ./.github/workflows/maven-classlist.yml
+    with:
+      name: jme
+      experiment-dir: jme-dacapo
+      submodule: jme-dacapo/jme
+      # The modules with unit tests.
+      modules: jme3-core jme3-effects jme3-plugins jme3-terrain
+      list-path: build/test.classlist
+      # Gradle 6.9.2 cannot run on JDK 25; -Pclass.list runs the test JVMs on it, one per module.
+      build-java: '11'
+      record-command: >-
+        JAVA_HOME=$BUILD_JAVA_HOME ./gradlew --no-daemon -q --continue -Pclass.list="$JAVA_HOME"
+        :jme3-core:test :jme3-effects:test :jme3-plugins:test :jme3-terrain:test
+      sizes: ${{ inputs.sizes || 'small default large' }}
+      dacapo: jme
+      rounds: ${{ inputs.rounds || '10' }}
+      # A run of large takes minutes: 2 rounds in each of the 3 jobs.
+      size-rounds: large=${{ inputs.large-rounds || '2' }}
