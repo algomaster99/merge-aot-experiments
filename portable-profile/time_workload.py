@@ -31,7 +31,8 @@ ROUNDS = int(os.environ.get("ROUNDS", "30"))
 JVM_FLAGS = os.environ.get("JVM_FLAGS", "").split()
 APP = subprocess.run(["bash", ROOT / "workload.sh", "args", SIZE], capture_output=True, text=True, check=True).stdout.splitlines()
 JSA = lambda name: ["-XX:AOTMode=on", f"-XX:AOTCache={ROOT / 'profiles' / name}"]
-ARCHIVES = {"test-jsa": "test.jsa", "test-profile-jsa": "test-profile.jsa"}
+ARCHIVES = {"test-jsa": "test.jsa", "test-profile-jsa": "test-profile.jsa",
+            "test-jsa-again": "test-again.jsa"}  # optional copy of test.jsa: how much equal configurations differ
 CONFIGS = {"none": []} | {c: JSA(a) for c, a in ARCHIVES.items() if (ROOT / "profiles" / a).exists()}
 if os.environ.get("ONLY"):
     CONFIGS = {c: f for c, f in CONFIGS.items() if any(fnmatch.fnmatch(c, g) for g in os.environ["ONLY"].split(","))}
@@ -69,6 +70,7 @@ mean_real = {c: st.mean(r for r, _ in rs) for c, rs in results.items()}
 # (config, reference) pairs: each archive against none, and the profile's effect
 PAIRS = [(c, "none") for c in CONFIGS if c != "none" and "none" in CONFIGS]
 PAIRS += [("test-profile-jsa", "test-jsa")] if {"test-profile-jsa", "test-jsa"} <= CONFIGS.keys() else []
+PAIRS += [("test-jsa-again", "test-jsa")] if {"test-jsa-again", "test-jsa"} <= CONFIGS.keys() else []
 for c, ref in PAIRS:
     print(f"speedup {c:16} vs {ref:8} (mean real, {ref} / {c}): {mean_real[ref] / mean_real[c]:.3f}x")
 
