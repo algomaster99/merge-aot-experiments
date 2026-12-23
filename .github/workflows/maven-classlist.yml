@@ -10,8 +10,9 @@ name: Maven class list (reusable)
 #   config     class list
 #   none       (the JDK's default CDS archive)
 #   test-jsa   the JDK's lib/classlist + the published list, the same for every size
-# Everything runs on stock Temurin 25. An archive of our own replaces the default one, so test-jsa starts from the list
-# the default one is made from. The dump skips each class that is not on the workload's class path, e.g. JUnit's.
+# Tests and workload run on stock Temurin 25; build-java is only for build tools that cannot. An archive of our own
+# replaces the default one, so test-jsa starts from the list the default one is made from. The dump skips each class
+# that is not on the workload's class path, e.g. JUnit's.
 # Nothing is recorded from the workload itself. All timed runs get jvm-flags: with -XX:-BackgroundCompilation a thread
 # that requests a compile waits for it, so the times do not depend on when a background compile happens to finish.
 # Call it once per run: the class list artifact is named after the project.
@@ -35,15 +36,23 @@ on:
         type: string
         required: true
       submodule:
-        description: Path of the project submodule, a fork whose `class-list` Maven profile writes target/test.classlist per module
+        description: Path of the project submodule, a fork whose build can write a class list per test JVM (in Maven projects the `class-list` profile)
         type: string
         required: true
       modules:
         description: Space-separated module directories in the submodule whose tests give the class list
         type: string
         default: '.'
+      list-path:
+        description: Path of the class list in each module, or a glob if a module has several
+        type: string
+        default: target/test.classlist
+      build-java:
+        description: Java version that builds the project if its build tool cannot run on JDK 25, e.g. "11". It is in $BUILD_JAVA_HOME; JAVA_HOME, the tests and the workload stay on JDK 25.
+        type: string
+        default: ''
       record-command:
-        description: Command run in the submodule that runs the tests and writes each module's target/test.classlist
+        description: Command run in the submodule that runs the tests and writes each module's list-path
         type: string
         default: mvn -B -q --no-transfer-progress clean test -P class-list
       sizes:
@@ -55,7 +64,7 @@ on:
         type: string
         default: -XX:-BackgroundCompilation
       dacapo:
-        description: DaCapo benchmark whose files fetch_dacapo.py puts in $DACAPO_DIR; empty for none
+        description: Space-separated DaCapo benchmarks whose files fetch_dacapo.py puts in $DACAPO_DIR; empty for none
         type: string
         default: ''
       dacapo-fetch-args:
@@ -105,6 +114,17 @@ jobs:
           git config --global url."https://github.com/".insteadOf "git@github.com:"
           git submodule update --init -- "${{ inputs.submodule }}"
 
+      - name: Set up the JDK that builds the project
+        if: inputs.build-java != ''
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: ${{ inputs.build-java }}
+
+      - name: Keep the build JDK in BUILD_JAVA_HOME
+        if: inputs.build-java != ''
+        run: echo "BUILD_JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+
       - name: Set up stock JDK 25
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -128,7 +148,7 @@ jobs:
       - name: Make the class list to publish
         run: |
           set -o pipefail
-          lists=$(for m in ${{ inputs.modules }}; do echo "${{ inputs.submodule }}/$m/target/test.classlist"; done)
+          lists=$(for m in ${{ inputs.modules }}; do echo "${{ inputs.submodule }}/$m/"${{ inputs.list-path }}; done)
           python3 classlist/merge_classlists.py "$JAVA_HOME" "$EXP/classlists/test.classlist" $lists | tee merge.log
           { echo "### ${{ inputs.name }} class list"; echo '```'; cat merge.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
@@ -162,6 +182,17 @@ jobs:
           git config --global url."https://github.com/".insteadOf "git@github.com:"
           git submodule update --init -- "${{ inputs.submodule }}"
 
+      - name: Set up the JDK that builds the project
+        if: inputs.build-java != ''
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: ${{ inputs.build-java }}
+
+      - name: Keep the build JDK in BUILD_JAVA_HOME
+        if: inputs.build-java != ''
+        run: echo "BUILD_JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+
       - name: Set up stock JDK 25
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -187,7 +218,9 @@ jobs:
       - name: Fetch DaCapo files
         if: inputs.dacapo != ''
         run: |
-          python3 classlist/fetch_dacapo.py "$RUNNER_TEMP/dacapo" "${{ inputs.dacapo }}" ${{ inputs.dacapo-fetch-args }}
+          for b in ${{ inputs.dacapo }}; do
+            python3 classlist/fetch_dacapo.py "$RUNNER_TEMP/dacapo" "$b" ${{ inputs.dacapo-fetch-args }}
+          done
           echo "DACAPO_DIR=$RUNNER_TEMP/dacapo" >> "$GITHUB_ENV"
 
       - name: Download the class list

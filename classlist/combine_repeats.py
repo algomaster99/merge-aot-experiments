@@ -21,7 +21,7 @@ PAIRS = [("test-jsa", "none")]
 sizes = {}  # size -> {repeat: {config: mean seconds}}
 rounds = {}  # size -> {repeat: {config: [seconds per round]}}
 for d in root.iterdir():
-    if not (m := re.fullmatch(rf"{re.escape(name)}-(\w+)-r(\d+)", d.name)):
+    if not (m := re.fullmatch(rf"{re.escape(name)}-([\w-]+)-r(\d+)", d.name)):
         continue
     size, repeat = m[1], int(m[2])
     path = d / "out" / f"timing-{size}.csv"
