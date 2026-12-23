@@ -1,13 +1,14 @@
-"""Time one workload size (SIZE) of an experiment with no archive (none), with an AppCDS archive of the classes the
-project's tests loaded (test-jsa), and with the same archive plus the tests' profile as training data
-(test-profile-jsa).
+"""Time one workload size (SIZE) of an experiment with no archive (none: the JDK's default CDS archive), with an archive
+of the JDK's default classes and the non-JDK classes the project's tests loaded (test-jsa), and with the same archive
+plus the tests' profile as training data (test-profile-jsa).
 Each run is a fresh JVM, like `time java ...`; the configurations run in random order each round.
 
 Usage: SIZE=small ROUNDS=30 python3 time_workload.py EXPERIMENT_DIR
 EXPERIMENT_DIR/workload.sh args SIZE prints the arguments of one run, one per line (class path, main class, its
 arguments); runs start in EXPERIMENT_DIR. Archives are read from EXPERIMENT_DIR/profiles, created as in
 .github/workflows/portable-profile.yml:
-  test.jsa          java -Xshare:dump -XX:+AOTClassLinking -XX:SharedClassListFile=<tests' list, merge_classlists.py>
+  test.jsa          java -Xshare:dump -XX:+AOTClassLinking -XX:SharedClassListFile=$JAVA_HOME/lib/classlist
+                         -XX:ExtraSharedClassListFile=<tests' list without JDK classes, merge_classlists.py>
                          -XX:SharedArchiveFile=profiles/test.jsa -cp <workload.sh classpath>
   test-profile.jsa  the same, plus -XX:PortableProfile=<the tests' profile, merge_profiles.py>
 Both run with AOTCache, which replays training data if the archive has any; AOTMode=on fails the run if the
