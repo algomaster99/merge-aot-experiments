@@ -1,0 +1,42 @@
+name: h2 portable profile
+
+# What a profile adds on DaCapo h2's workload sizes, through the reusable portable-profile.yml:
+#   none              the workload with no archive of its own
+#   test-jsa          an archive of the JDK's default classes and the non-JDK classes H2's own tests loaded
+#   test-profile-jsa  the same archive plus the profile recorded in those tests, without JDK methods
+# H2 is 2.2.220 (fork algomaster99/h2database, branch dacapo-invariance); h2-dacapo/ has build.sh, workload.sh and
+# H2Direct.java.
+
+on:
+  pull_request:
+    paths:
+      - 'h2-dacapo/**'
+      - 'portable-profile/**'
+      - '.github/workflows/h2-portable-profile.yml'
+      - '.github/workflows/portable-profile.yml'
+  workflow_dispatch:
+    inputs:
+      sizes:
+        description: Space-separated workload sizes to time (DaCapo's h2 has small, default, large, vlarge; vlarge needs a 26 GB heap, more than a standard runner's 16 GB RAM)
+        default: small default large
+      rounds:
+        description: Timed rounds per configuration in each of the 3 jobs (plus one discarded warm-up round)
+        default: '10'
+      large-rounds:
+        description: Timed rounds per configuration in each of the 3 jobs for large (13 GB heap, about 6 minutes per run locally)
+        default: '2'
+
+jobs:
+  h2:
+    uses: ./.github/workflows/portable-profile.yml
+    with:
+      name: h2
+      experiment-dir: h2-dacapo
+      submodule: h2-dacapo/h2database
+      modules: h2
+      record-command: mvn -B -q --no-transfer-progress -f h2/pom.xml clean test -P portable-profile
+      sizes: ${{ inputs.sizes || 'small default large' }}
+      dacapo: h2
+      rounds: ${{ inputs.rounds || '10' }}
+      # A run of large takes minutes: 2 rounds in each of the 3 jobs.
+      size-rounds: large=${{ inputs.large-rounds || '2' }}
