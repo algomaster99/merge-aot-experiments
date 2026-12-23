@@ -1,0 +1,34 @@
+name: zxing portable profile
+
+# What a profile adds on DaCapo zxing's workload sizes, through the reusable portable-profile.yml:
+#   none              the workload with no archive of its own
+#   test-jsa          an archive of the JDK's default classes and the non-JDK classes zxing's own tests loaded
+#   test-profile-jsa  the same archive plus the profile recorded in those tests, without JDK methods
+# zxing is 3.5.2 (fork algomaster99/zxing, branch aotcache-setup); zxing-experiment/ has build.sh and workload.sh.
+
+on:
+  pull_request:
+    paths:
+      - 'zxing-experiment/**'
+      - 'portable-profile/**'
+      - '.github/workflows/zxing-portable-profile.yml'
+      - '.github/workflows/portable-profile.yml'
+  workflow_dispatch:
+    inputs:
+      sizes:
+        description: Space-separated workload sizes to time (DaCapo's zxing has small and default)
+        default: small default
+      rounds:
+        description: Timed rounds per configuration in each of the 3 jobs (plus one discarded warm-up round)
+        default: '10'
+
+jobs:
+  zxing:
+    uses: ./.github/workflows/portable-profile.yml
+    with:
+      name: zxing
+      experiment-dir: zxing-experiment
+      submodule: zxing-experiment/zxing
+      modules: core javase
+      sizes: ${{ inputs.sizes || 'small default' }}
+      rounds: ${{ inputs.rounds || '10' }}
