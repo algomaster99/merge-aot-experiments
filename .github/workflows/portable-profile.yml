@@ -1,0 +1,284 @@
+name: portable profile (reusable)
+
+# For one project:
+#   profile job        run its own tests once on the portable-profile JDK, recording their profile (merge_profiles.py)
+#                      and their class list (merge_classlists.py); every size job gets the same two files
+#   one job per size   build the workload, dump the two archives below, time each config in fresh JVMs
+#                      (time_workload.py, rounds or size-rounds) and log where the JIT effort goes (diag_workload.py)
+#   config             class list                                         training data
+#   none               (the JDK's default CDS archive)                    -
+#   test-jsa           the tests, the same list for every size            -
+#   test-profile-jsa   the same                                           the tests' profile
+# Nothing is recorded from the workload itself. All timed runs get jvm-flags: with -XX:-BackgroundCompilation a thread
+# that requests a compile waits for it, so the times do not depend on when a background compile happens to finish.
+# Neither the tests' list nor their profile is filtered, both name test classes and JUnit: the dump skips each class and
+# method that is not on the workload's class path, and takes a site that saw such a class as one that saw many.
+# Call it once per run: the profile artifact is named after the project.
+#
+# The experiment directory provides:
+#   build.sh               compiles the project and builds what the workload runs, and prepares its data
+#   workload.sh classpath  prints the class path the workload runs with; the JSAs are dumped with it
+#   workload.sh args SIZE  prints the arguments of one run, one per line; runs start in the experiment directory
+#                          and their stdout must be the same in every run
+# With dacapo set, fetch_dacapo.py puts that benchmark's DaCapo files in $DACAPO_DIR first.
+
+on:
+  workflow_call:
+    inputs:
+      name:
+        description: Project name, e.g. zxing
+        type: string
+        required: true
+      experiment-dir:
+        description: Directory with build.sh and workload.sh, e.g. zxing-experiment
+        type: string
+        required: true
+      submodule:
+        description: Path of the project submodule, a fork with a `portable-profile` Maven profile
+        type: string
+        required: true
+      modules:
+        description: Space-separated module directories in the submodule whose target/ holds portable.profile
+        type: string
+        default: '.'
+      record-command:
+        description: Command run in the submodule that runs the tests and writes each module's target/portable.profile
+        type: string
+        default: mvn -B -q --no-transfer-progress clean test -P portable-profile
+      sizes:
+        description: Space-separated workload sizes to time, e.g. "small default large"
+        type: string
+        required: true
+      jvm-flags:
+        description: Space-separated JVM flags of every timed and diagnosed run, in all configurations
+        type: string
+        default: -XX:-BackgroundCompilation
+      dacapo:
+        description: DaCapo benchmark whose files fetch_dacapo.py puts in $DACAPO_DIR; empty for none
+        type: string
+        default: ''
+      dacapo-fetch-args:
+        description: Extra fetch_dacapo.py options, e.g. --max-mb 2000
+        type: string
+        default: ''
+      rounds:
+        description: Timed rounds per configuration (plus one discarded warm-up round)
+        type: string
+        default: '30'
+      size-rounds:
+        description: Space-separated SIZE=ROUNDS overrides of rounds for long sizes, e.g. "large=5"
+        type: string
+        default: ''
+      jdk-url:
+        description: The portable-profile JDK
+        type: string
+        default: https://github.com/algomaster99/jdk/releases/download/jdk-aot-portable-profile-0fec7231144/jdk-aot-portable-profile-0fec7231144.tar.gz
+
+jobs:
+  sizes:
+    runs-on: ubuntu-latest
+    outputs:
+      list: ${{ steps.list.outputs.list }}
+    steps:
+      - id: list
+        env:
+          SIZES: ${{ inputs.sizes }}
+        run: echo "list=$(jq -cn --arg s "$SIZES" '$s | split(" ") | map(select(length > 0))')" >> "$GITHUB_OUTPUT"
+
+  # The tests run once; every size job times the same merged profile.
+  profile:
+    runs-on: ubuntu-latest
+    env:
+      EXP: ${{ inputs.experiment-dir }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: false
+
+      - name: Init the project submodule
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init -- "${{ inputs.submodule }}"
+
+      - name: Download portable-profile JDK
+        run: curl -fsSL -o jdk-portable.tar.gz "${{ inputs.jdk-url }}"
+
+      - name: Set up portable-profile JDK
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: jdkfile
+          java-version: '25'
+          jdkFile: jdk-portable.tar.gz
+
+      - name: Check the JDK records and reads profiles
+        run: test "$(java -XX:+PrintFlagsFinal -version | grep -cE ' PortableProfile(Output)? ')" -eq 2
+
+      - name: Cache Maven dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-maven-${{ inputs.name }}-${{ hashFiles(format('{0}/**/pom.xml', inputs.submodule)) }}
+          restore-keys: |
+            ${{ runner.os }}-maven-${{ inputs.name }}-
+            ${{ runner.os }}-maven-
+
+      - name: Record test-suite profiles
+        working-directory: ${{ inputs.submodule }}
+        run: |
+          # Every JVM writes a class list; merge_classlists.py takes those of the test JVMs. The profile flag is in the
+          # fork's Maven profile, the class-list flag comes from here.
+          mkdir -p "$GITHUB_WORKSPACE/$EXP/profiles/recorded"
+          export JAVA_TOOL_OPTIONS="-XX:DumpLoadedClassList=$GITHUB_WORKSPACE/$EXP/profiles/recorded/%p.classlist"
+          ${{ inputs.record-command }}
+          unset JAVA_TOOL_OPTIONS
+          for m in ${{ inputs.modules }}; do ls -l "$m/target/portable.profile"; done
+
+      - name: Merge profiles
+        run: |
+          targets=$(for m in ${{ inputs.modules }}; do echo "${{ inputs.submodule }}/$m/target"; done)
+          python3 portable-profile/merge_profiles.py --out "$EXP/profiles/merged.profile" $targets
+
+      - name: Merge class lists
+        run: |
+          set -o pipefail
+          targets=$(for m in ${{ inputs.modules }}; do echo "${{ inputs.submodule }}/$m/target"; done)
+          python3 portable-profile/merge_classlists.py "$EXP/profiles/test.classlist" "$EXP/profiles/recorded" $targets | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.name }}-profile
+          path: |
+            ${{ inputs.experiment-dir }}/profiles/merged.profile
+            ${{ inputs.experiment-dir }}/profiles/test.classlist
+          if-no-files-found: error
+
+  timing:
+    needs: [sizes, profile]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        size: ${{ fromJSON(needs.sizes.outputs.list) }}
+    env:
+      EXP: ${{ inputs.experiment-dir }}
+      SIZE: ${{ matrix.size }}
+      CONFIGS: none test-jsa test-profile-jsa
+      JVM_FLAGS: ${{ inputs.jvm-flags }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: false
+
+      - name: Init the project submodule
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init -- "${{ inputs.submodule }}"
+
+      - name: Download portable-profile JDK
+        run: curl -fsSL -o jdk-portable.tar.gz "${{ inputs.jdk-url }}"
+
+      - name: Set up portable-profile JDK
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: jdkfile
+          java-version: '25'
+          jdkFile: jdk-portable.tar.gz
+
+      - name: Check the JDK records and reads profiles
+        run: test "$(java -XX:+PrintFlagsFinal -version | grep -cE ' PortableProfile(Output)? ')" -eq 2
+
+      - name: Cache Maven dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-maven-${{ inputs.name }}-${{ hashFiles(format('{0}/**/pom.xml', inputs.submodule)) }}
+          restore-keys: |
+            ${{ runner.os }}-maven-${{ inputs.name }}-
+            ${{ runner.os }}-maven-
+
+      - name: Cache DaCapo files
+        if: inputs.dacapo != ''
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/dacapo
+          key: portable-profile-dacapo-23.11-MR2-${{ inputs.dacapo }}-${{ hashFiles('portable-profile/fetch_dacapo.py') }}-${{ inputs.dacapo-fetch-args }}
+
+      - name: Fetch DaCapo files
+        if: inputs.dacapo != ''
+        run: |
+          python3 portable-profile/fetch_dacapo.py "$RUNNER_TEMP/dacapo" "${{ inputs.dacapo }}" ${{ inputs.dacapo-fetch-args }}
+          echo "DACAPO_DIR=$RUNNER_TEMP/dacapo" >> "$GITHUB_ENV"
+
+      - name: Download the tests' profile and class list
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.name }}-profile
+          path: ${{ inputs.experiment-dir }}/profiles
+
+      - name: Build the workload
+        working-directory: ${{ inputs.experiment-dir }}
+        run: bash build.sh
+
+      # test-profile.jsa adds the profile's training data to test.jsa, and the few classes that only the profile names.
+      # Its dump must log the facts it read: a dump that cannot read the profile still writes an archive. "not found" are
+      # methods of classes the workload does not have, "not applied" are mostly facts that name such a class.
+      - name: Create the archives from the tests' class list and profile
+        working-directory: ${{ inputs.experiment-dir }}
+        run: |
+          set -o pipefail
+          mkdir -p out
+          # dump ARCHIVE [FLAG...]: profiles/ARCHIVE, log in out/dump-ARCHIVE.log
+          dump() { local a=$1; shift
+                   java -Xshare:dump -XX:+AOTClassLinking -XX:SharedClassListFile=profiles/test.classlist \
+                     -XX:SharedArchiveFile="profiles/$a" -Xlog:aot -cp "$(bash workload.sh classpath)" "$@" > "out/dump-$a.log" \
+                     || { tail -50 "out/dump-$a.log"; return 1; }; }
+          dump test.jsa
+          dump test-profile.jsa -XX:PortableProfile=profiles/merged.profile
+          grep -o "PortableProfile: .* facts.*" out/dump-test-profile.jsa.log | tee out/profile.log
+          { echo "### ${{ inputs.name }} archives ($SIZE job)"
+            echo "Class list and profile from the tests. $(cat out/profile.log)"
+            echo; echo "| archive | MB | classes skipped, not on the class path | platform-loader classes | app-loader classes | MethodTrainingData |"
+            echo "|---|---|---|---|---|---|"
+            for f in out/dump-*.log; do a=${f#out/dump-}; a=${a%.log}
+              n() { grep -o "$1 *= *[0-9]*" "$f" | tail -1 | grep -o '[0-9]*$'; }
+              echo "| $a | $(($(stat -c %s "profiles/$a") / 1000000)) | $(grep -c 'Preload Warning: Cannot find' "$f" || true) | $(n 'Platform loader initiated classes') | $(n 'App      loader initiated classes') | $(n 'MethodTrainingData') |"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+          ls -l profiles/*.jsa
+
+      - name: Time ${{ matrix.size }}
+        env:
+          ROUNDS: ${{ inputs.rounds }}
+          SIZE_ROUNDS: ${{ inputs.size-rounds }}
+        run: |
+          set -o pipefail
+          for kv in $SIZE_ROUNDS; do [ "${kv%%=*}" = "$SIZE" ] && ROUNDS=${kv#*=}; done
+          export ROUNDS
+          python3 -m pip install --quiet scipy  # Wilcoxon p-values
+          ONLY=$(echo $CONFIGS | tr ' ' ,) python3 portable-profile/time_workload.py "$EXP" | tee "$EXP/out/timing-$SIZE.log"
+          { echo "### ${{ inputs.name }} $SIZE, $ROUNDS rounds"
+            echo "Class list and profile from the tests; JVM flags of every run: $JVM_FLAGS"
+            echo '```'; grep -E "^(speedup|paired) " "$EXP/out/timing-$SIZE.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      # Compile time and methods per tier (-XX:+CITime) and uncommon traps, 3 runs per config; 1 for the long sizes in
+      # size-rounds, whose job would otherwise pass the 6-hour limit (h2 large)
+      - name: Diagnose ${{ matrix.size }} (JIT time, compiles, traps)
+        env:
+          SIZE_ROUNDS: ${{ inputs.size-rounds }}
+        run: |
+          set -o pipefail
+          export REPS=3
+          for kv in $SIZE_ROUNDS; do if [ "${kv%%=*}" = "$SIZE" ]; then REPS=1; fi; done
+          python3 portable-profile/diag_workload.py "$EXP" $CONFIGS | tee "$EXP/out/diag-$SIZE.log"
+          { echo "### ${{ inputs.name }} $SIZE diagnostics"; echo '```'; cat "$EXP/out/diag-$SIZE.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ${{ inputs.name }}-${{ matrix.size }}
+          path: |
+            ${{ inputs.experiment-dir }}/out/
+            ${{ inputs.experiment-dir }}/profiles/*.profile
+            ${{ inputs.experiment-dir }}/profiles/*.classlist
