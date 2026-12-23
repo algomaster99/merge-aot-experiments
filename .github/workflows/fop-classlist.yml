@@ -1,0 +1,37 @@
+name: fop class list
+
+# What the class list of fop's own tests gives on DaCapo fop's workload sizes, on stock JDK 25, through the reusable
+# maven-classlist.yml:
+#   none       the JDK's default CDS archive
+#   test-jsa   an archive of the JDK's default classes and the non-JDK classes fop's own tests loaded
+# fop is 2.8 (fork algomaster99/xmlgraphics-fop, branch dacapo-invariance: fop-2_8 + DaCapo's fop.patch); fop-dacapo/
+# has build.sh, workload.sh and the DacapoDirect launcher.
+
+on:
+  pull_request:
+    paths:
+      - 'fop-dacapo/**'
+      - 'classlist/**'
+      - '.github/workflows/fop-classlist.yml'
+      - '.github/workflows/maven-classlist.yml'
+  workflow_dispatch:
+    inputs:
+      sizes:
+        description: Space-separated workload sizes to time (DaCapo's fop has small and default)
+        default: small default
+      rounds:
+        description: Timed rounds per configuration in each of the 3 jobs (plus one discarded warm-up round)
+        default: '10'
+
+jobs:
+  fop:
+    uses: ./.github/workflows/maven-classlist.yml
+    with:
+      name: fop
+      experiment-dir: fop-dacapo
+      submodule: fop-dacapo/fop
+      modules: fop-events fop-core
+      record-command: mvn -B -q --no-transfer-progress clean test -P class-list -pl fop-core -am
+      sizes: ${{ inputs.sizes || 'small default' }}
+      dacapo: fop
+      rounds: ${{ inputs.rounds || '10' }}
