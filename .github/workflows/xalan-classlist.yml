@@ -1,0 +1,47 @@
+name: xalan class list
+
+# What the class list of Xalan's own tests gives on DaCapo xalan's workload sizes, on stock JDK 25, through the reusable
+# maven-classlist.yml:
+#   none       the JDK's default CDS archive
+#   test-jsa   an archive of the JDK's default classes and the non-JDK classes Xalan's own tests loaded
+# Xalan is 2.7.2 (fork algomaster99/xalan-java, branch dacapo-invariance; DaCapo has no patch) and its test suite is a
+# repository of its own (fork algomaster99/xalan-test); xalan-dacapo/ has build.sh, record-tests.sh, workload.sh and the
+# XalanDirect launcher.
+
+on:
+  pull_request:
+    paths:
+      - 'xalan-dacapo/**'
+      - 'classlist/**'
+      - '.github/workflows/xalan-classlist.yml'
+      - '.github/workflows/maven-classlist.yml'
+  workflow_dispatch:
+    inputs:
+      sizes:
+        description: Space-separated workload sizes to time (DaCapo's xalan has small, default and large)
+        default: small default large
+      rounds:
+        description: Timed rounds per configuration in each of the 3 jobs (plus one discarded warm-up round)
+        default: '10'
+      large-rounds:
+        description: Timed rounds per configuration in each of the 3 jobs for large (16 times the work of default)
+        default: '2'
+
+jobs:
+  xalan:
+    uses: ./.github/workflows/maven-classlist.yml
+    with:
+      name: xalan
+      experiment-dir: xalan-dacapo
+      submodule: xalan-dacapo/xalan-java
+      # One list per forked test JVM.
+      modules: build/classlists
+      list-path: '*.classlist'
+      # Xalan compiles with -source 1.3, which needs JDK 8; the test JVMs run on JDK 25.
+      build-java: '8'
+      record-command: bash ../record-tests.sh
+      sizes: ${{ inputs.sizes || 'small default large' }}
+      dacapo: xalan
+      rounds: ${{ inputs.rounds || '10' }}
+      # A run of large takes minutes: 2 rounds in each of the 3 jobs.
+      size-rounds: large=${{ inputs.large-rounds || '2' }}
