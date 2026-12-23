@@ -1,0 +1,46 @@
+name: batik class list
+
+# What the class list of batik's own tests gives on DaCapo batik's workload sizes, on stock JDK 25, through the reusable
+# maven-classlist.yml:
+#   none       the JDK's default CDS archive
+#   test-jsa   an archive of the JDK's default classes and the non-JDK classes batik's own tests loaded
+# batik is 1.16 (fork algomaster99/xmlgraphics-batik, branch dacapo-invariance); batik-dacapo/ has build.sh and
+# workload.sh.
+
+on:
+  pull_request:
+    paths:
+      - 'batik-dacapo/**'
+      - 'classlist/**'
+      - '.github/workflows/batik-classlist.yml'
+      - '.github/workflows/maven-classlist.yml'
+  workflow_dispatch:
+    inputs:
+      sizes:
+        description: Space-separated workload sizes to time (DaCapo's batik has small, default and large)
+        default: small default large
+      rounds:
+        description: Timed rounds per configuration in each of the 3 jobs (plus one discarded warm-up round)
+        default: '10'
+      large-rounds:
+        description: Timed rounds per configuration in each of the 3 jobs for large (one run took 2 to 6 minutes locally)
+        default: '2'
+
+jobs:
+  batik:
+    uses: ./.github/workflows/maven-classlist.yml
+    with:
+      name: batik
+      experiment-dir: batik-dacapo
+      submodule: batik-dacapo/batik
+      # Only these modules have tests: batik-util's and batik-test-old's regard.xml suites.
+      modules: batik-util batik-test-old
+      # The Swing tests wait without a timeout if no JFrame can open, so give them a display.
+      record-command: |
+        command -v xvfb-run || { sudo apt-get update -q && sudo apt-get install -y -q xvfb; }
+        xvfb-run -a mvn -B -q --no-transfer-progress clean install -P class-list
+      sizes: ${{ inputs.sizes || 'small default large' }}
+      dacapo: batik
+      rounds: ${{ inputs.rounds || '10' }}
+      # A run of large takes minutes: 2 rounds in each of the 3 jobs.
+      size-rounds: large=${{ inputs.large-rounds || '2' }}
