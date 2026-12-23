@@ -1,44 +1,27 @@
-"""Merge the profiles that the tests write (one portable.profile per module target directory) into the one the
-project would ship: methods of the project's main classes and of JDK classes. Anything else (JUnit, surefire,
-test classes, dependency jars, runtime proxies) is dropped.
+"""Merge the profiles that the tests write (one portable.profile per module target directory) into one.
+Nothing is left out by name: tests, JUnit, surefire and dependency jars are in the result. The dump that reads it skips
+each method whose class is not on its class path, and takes a site that saw such a class as one that saw many.
 Per method: the methods any test JVM ran, with one line per bytecode of attr=value facts (see portableProfiles.hpp):
 taken=     the taken share averaged over the test JVMs that ran the branch (always = 100%, never = 0%)
 freq=      the highest level (rarely, sometimes, often) any test JVM saw
 null=yes   if any test JVM saw null
-classes=   the classes all test JVMs saw together, or "many" if one JVM says so, if they are more than
-           TypeProfileWidth, or if one of them is dropped (naming only the rest would say the site saw no other);
-           left out if a test JVM ran the call without recording a class
+classes=   the classes all test JVMs saw together, or "many" if one JVM says so or if they are more than
+           TypeProfileWidth; left out if a test JVM ran the call without recording a class
 dominant=  with classes=many, the class that dominated the call in every test JVM that ran it
-Also writes the same profile without the JDK methods (OUT with -nojdk before the suffix).
 
-Usage: python3 merge_profiles.py --jdk JDK_HOME --out OUT TARGET [TARGET ...]
-Each TARGET is a module's build directory holding classes/ (the project's main classes) and portable.profile."""
+Usage: python3 merge_profiles.py --out OUT TARGET [TARGET ...]
+Each TARGET is a module's build directory holding portable.profile."""
 import argparse
-import subprocess
+from collections import Counter
 from pathlib import Path
 
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-ap.add_argument("--jdk", type=Path, required=True, help="the JDK the tests ran on")
 ap.add_argument("--out", type=Path, required=True)
 ap.add_argument("targets", type=Path, nargs="+")
 args = ap.parse_args()
-OUT_NOJDK = args.out.with_name(f"{args.out.stem}-nojdk{args.out.suffix}")
 
-# JDK classes: every class in the JDK's runtime image (lib/modules), e.g. java/lang/String.
-listing = subprocess.run([args.jdk / "bin/jimage", "list", args.jdk / "lib/modules"], capture_output=True, text=True, check=True).stdout
-jdk = {l.strip().removesuffix(".class") for l in listing.splitlines() if l.endswith(".class")}
-# Project classes: the main classes Maven compiled into TARGET/classes; test classes are in TARGET/test-classes.
-app = {str(c.relative_to(t / "classes").with_suffix("")) for t in args.targets for c in (t / "classes").rglob("*.class")}
-keep = app | jdk
-owner = lambda method: method.split(".", 1)[0]  # "a/B.m(I)V" -> "a/B"
 WIDTH = 2  # HotSpot's default TypeProfileWidth: the most classes it records per site
 LEVELS = ["rarely", "sometimes", "often"]  # how often a call ran per invocation of its method
-
-
-def shippable(cls):
-    """Whether a class named by a fact is a project or JDK class. An array ("[La/B;", "[I") counts as its element."""
-    element = cls.lstrip("[")
-    return element[1:-1] in keep if cls[0] == "[" and element[0] == "L" else cls[0] == "[" or cls in keep
 
 
 MANY, UNRECORDED = "many", None  # for classes=many, and for a call without classes=
@@ -58,9 +41,9 @@ def taken_value(shares):
 def class_attributes(kind, classes, dominant):
     """The classes= and dominant= attributes from the classes any test JVM saw (or MANY, UNRECORDED).
     dominant holds each test JVM's dominant class, or None for a JVM without one."""
-    if UNRECORDED not in classes and MANY not in classes and len(classes) <= WIDTH and all(map(shippable, classes)):
+    if UNRECORDED not in classes and MANY not in classes and len(classes) <= WIDTH:
         return [f"classes={','.join(sorted(classes))}"]
-    if kind == "virtual_call" and len(dominant) == 1 and None not in dominant and shippable(*dominant):
+    if kind == "virtual_call" and len(dominant) == 1 and None not in dominant:
         return ["classes=many", f"dominant={next(iter(dominant))}"]
     return [] if UNRECORDED in classes else ["classes=many"]
 
@@ -73,12 +56,7 @@ for t in args.targets:
     for line in (l for l in (t / "portable.profile").read_text().splitlines() if l.strip()):
         if not line[0].isspace():  # a method line
             method = line.split()[0]
-            if owner(method) not in keep:
-                method = None
-                continue
             merged.setdefault(method, {})
-            continue
-        if method is None:
             continue
         bci, kind, *attributes = line.split()
         a = dict(x.split("=", 1) for x in attributes if "=" in x)
@@ -111,22 +89,8 @@ def facts(m):
     return lines
 
 
-def write(path, methods):
-    """One "# app" section (project classes), then one "# jdk" section; the JDK skips "#" lines."""
-    sections = {"app": sorted(m for m in methods if owner(m) in app),
-                "jdk": sorted(m for m in methods if owner(m) in jdk and owner(m) not in app)}
-    lines = []
-    for name, section in sections.items():
-        if section:
-            lines.append(f"# {name}")
-            for m in section:
-                lines += [m, *facts(m)]
-    path.write_text("\n".join(lines) + "\n")
-    print(f"{path}: " + ", ".join(f"{len(v)} {k}" for k, v in sections.items()) +
-          " methods; " + ", ".join(f"{sum(k == kind for m in methods for _, k in merged[m])} {kind}" for kind in ATTRIBUTES) +
-          " facts")
-
-
 args.out.parent.mkdir(parents=True, exist_ok=True)
-write(args.out, merged)
-write(OUT_NOJDK, [m for m in merged if owner(m) in app])
+lines = [line for m in sorted(merged) for line in (m, *facts(m))]
+args.out.write_text("\n".join(lines) + "\n")
+kinds = Counter(kind for sites in merged.values() for _, kind in sites)
+print(f"{args.out}: {len(merged)} methods; " + ", ".join(f"{kinds[k]} {k}" for k in ATTRIBUTES) + " facts")

@@ -8,10 +8,11 @@ name: portable profile (reusable)
 #   config             class list                                         training data
 #   none               (the JDK's default CDS archive)                    -
 #   test-jsa           the tests, the same list for every size            -
-#   test-profile-jsa   the same                                           the tests' profile, for the listed classes
+#   test-profile-jsa   the same                                           the tests' profile
 # Nothing is recorded from the workload itself. All timed runs get jvm-flags: with -XX:-BackgroundCompilation a thread
 # that requests a compile waits for it, so the times do not depend on when a background compile happens to finish.
-# The tests' list is not filtered by name: the dump skips each class that is not on the workload's class path.
+# Neither the tests' list nor their profile is filtered, both name test classes and JUnit: the dump skips each class and
+# method that is not on the workload's class path, and takes a site that saw such a class as one that saw many.
 # Call it once per run: the profile artifact is named after the project.
 #
 # The experiment directory provides:
@@ -133,10 +134,10 @@ jobs:
           unset JAVA_TOOL_OPTIONS
           for m in ${{ inputs.modules }}; do ls -l "$m/target/portable.profile"; done
 
-      - name: Merge profiles (project + JDK classes)
+      - name: Merge profiles
         run: |
           targets=$(for m in ${{ inputs.modules }}; do echo "${{ inputs.submodule }}/$m/target"; done)
-          python3 portable-profile/merge_profiles.py --jdk "$JAVA_HOME" --out "$EXP/profiles/merged.profile" $targets
+          python3 portable-profile/merge_profiles.py --out "$EXP/profiles/merged.profile" $targets
 
       - name: Merge class lists
         run: |
@@ -149,7 +150,6 @@ jobs:
           name: ${{ inputs.name }}-profile
           path: |
             ${{ inputs.experiment-dir }}/profiles/merged.profile
-            ${{ inputs.experiment-dir }}/profiles/merged-nojdk.profile
             ${{ inputs.experiment-dir }}/profiles/test.classlist
           if-no-files-found: error
 
@@ -221,9 +221,9 @@ jobs:
         working-directory: ${{ inputs.experiment-dir }}
         run: bash build.sh
 
-      # test-profile.jsa has the same classes as test.jsa and differs only in training data: filter_profile.py keeps the
-      # profile's methods of listed classes. Its dump must log the facts it read: a dump that cannot read the profile
-      # still writes an archive.
+      # test-profile.jsa adds the profile's training data to test.jsa, and the few classes that only the profile names.
+      # Its dump must log the facts it read: a dump that cannot read the profile still writes an archive. "not found" are
+      # methods of classes the workload does not have, "not applied" are mostly facts that name such a class.
       - name: Create the archives from the tests' class list and profile
         working-directory: ${{ inputs.experiment-dir }}
         run: |
@@ -235,12 +235,10 @@ jobs:
                      -XX:SharedArchiveFile="profiles/$a" -Xlog:aot -cp "$(bash workload.sh classpath)" "$@" > "out/dump-$a.log" \
                      || { tail -50 "out/dump-$a.log"; return 1; }; }
           dump test.jsa
-          python3 "$GITHUB_WORKSPACE/portable-profile/filter_profile.py" profiles/merged.profile profiles/test.classlist profiles/merged-test.profile | tee out/filter.log
-          dump test-profile.jsa -XX:PortableProfile=profiles/merged-test.profile
-          grep "PortableProfile: .* facts" out/dump-test-profile.jsa.log
+          dump test-profile.jsa -XX:PortableProfile=profiles/merged.profile
+          grep -o "PortableProfile: .* facts.*" out/dump-test-profile.jsa.log | tee out/profile.log
           { echo "### ${{ inputs.name }} archives ($SIZE job)"
-            echo "Class list and profile from the tests"
-            sed 's|^profiles/||' out/filter.log
+            echo "Class list and profile from the tests. $(cat out/profile.log)"
             echo; echo "| archive | MB | classes skipped, not on the class path | platform-loader classes | app-loader classes | MethodTrainingData |"
             echo "|---|---|---|---|---|---|"
             for f in out/dump-*.log; do a=${f#out/dump-}; a=${a%.log}

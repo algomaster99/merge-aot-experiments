@@ -9,7 +9,7 @@ arguments); runs start in EXPERIMENT_DIR. Archives are read from EXPERIMENT_DIR/
 .github/workflows/portable-profile.yml:
   test.jsa          java -Xshare:dump -XX:+AOTClassLinking -XX:SharedClassListFile=<tests' list, merge_classlists.py>
                          -XX:SharedArchiveFile=profiles/test.jsa -cp <workload.sh classpath>
-  test-profile.jsa  the same, plus -XX:PortableProfile=<merged.profile filtered to the class list, filter_profile.py>
+  test-profile.jsa  the same, plus -XX:PortableProfile=<the tests' profile, merge_profiles.py>
 Both run with AOTCache, which replays training data if the archive has any; AOTMode=on fails the run if the
 archive cannot be used. Each config runs only if its archive exists. ONLY: comma-separated config names or globs.
 JVM_FLAGS: extra JVM flags of every run in all configs, e.g. -XX:-BackgroundCompilation.
