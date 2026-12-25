@@ -1,0 +1,45 @@
+name: lucene class list
+
+# What the class list of Lucene's own tests gives on DaCapo luindex's and lusearch's workload sizes, on stock JDK 25,
+# through the reusable maven-classlist.yml. One list, from one run of the tests, for both benchmarks:
+#   none       the JDK's default CDS archive
+#   test-jsa   an archive of the JDK's default classes and the non-JDK classes Lucene's own tests loaded
+# Lucene is 9.7.0 (fork algomaster99/lucene, branch dacapo-invariance; DaCapo has no patch); lucene-dacapo/ has build.sh,
+# workload.sh and a launcher per benchmark.
+
+on:
+  pull_request:
+    paths:
+      - 'lucene-dacapo/**'
+      - 'classlist/**'
+      - '.github/workflows/lucene-classlist.yml'
+      - '.github/workflows/maven-classlist.yml'
+  workflow_dispatch:
+    inputs:
+      sizes:
+        description: Space-separated BENCHMARK-SIZE to time (small and default; large needs 9 GB of input for luindex and an 880 MB index for lusearch)
+        default: luindex-small luindex-default lusearch-small lusearch-default
+      rounds:
+        description: Timed rounds per configuration in each of the 3 jobs (plus one discarded warm-up round)
+        default: '10'
+
+jobs:
+  lucene:
+    uses: ./.github/workflows/maven-classlist.yml
+    with:
+      name: lucene
+      experiment-dir: lucene-dacapo
+      submodule: lucene-dacapo/lucene
+      # The Lucene modules the workloads run. backward-codecs, which they only have on the class path, is not tested.
+      modules: lucene/core lucene/queryparser lucene/demo
+      list-path: build/test.classlist
+      # Gradle 7.6 cannot run on JDK 25; -Pclass.list runs the test JVMs on it, one per module.
+      build-java: '11'
+      record-command: >-
+        JAVA_HOME=$BUILD_JAVA_HOME ./gradlew --no-daemon --max-workers=1 -Pvalidation.errorprone=false
+        -Pclass.list="$JAVA_HOME" :lucene:core:test :lucene:queryparser:test :lucene:demo:test
+      sizes: ${{ inputs.sizes || 'luindex-small luindex-default lusearch-small lusearch-default' }}
+      dacapo: luindex lusearch
+      # Without the inputs of large.
+      dacapo-fetch-args: --exclude dat/lusearch/index-enwiki/* --exclude dat/luindex/enwiki-[12].txt
+      rounds: ${{ inputs.rounds || '10' }}
