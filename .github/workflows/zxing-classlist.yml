@@ -1,0 +1,34 @@
+name: zxing class list
+
+# What the class list of zxing's own tests gives on DaCapo zxing's workload sizes, on stock JDK 25, through the reusable
+# maven-classlist.yml:
+#   none       the JDK's default CDS archive
+#   test-jsa   an archive of the JDK's default classes and the non-JDK classes zxing's own tests loaded
+# zxing is 3.5.2 (fork algomaster99/zxing, branch aotcache-setup); zxing-experiment/ has build.sh and workload.sh.
+
+on:
+  pull_request:
+    paths:
+      - 'zxing-experiment/**'
+      - 'classlist/**'
+      - '.github/workflows/zxing-classlist.yml'
+      - '.github/workflows/maven-classlist.yml'
+  workflow_dispatch:
+    inputs:
+      sizes:
+        description: Space-separated workload sizes to time (DaCapo's zxing has small and default)
+        default: small default
+      rounds:
+        description: Timed rounds per configuration in each of the 3 jobs (plus one discarded warm-up round)
+        default: '10'
+
+jobs:
+  zxing:
+    uses: ./.github/workflows/maven-classlist.yml
+    with:
+      name: zxing
+      experiment-dir: zxing-experiment
+      submodule: zxing-experiment/zxing
+      modules: core javase
+      sizes: ${{ inputs.sizes || 'small default' }}
+      rounds: ${{ inputs.rounds || '10' }}
