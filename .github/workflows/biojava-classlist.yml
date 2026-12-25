@@ -1,0 +1,41 @@
+name: biojava class list
+
+# What the class list of biojava's own tests gives on DaCapo biojava's workload sizes, on stock JDK 25, through the
+# reusable maven-classlist.yml:
+#   none       the JDK's default CDS archive
+#   test-jsa   an archive of the JDK's default classes and the non-JDK classes biojava's own tests loaded
+# biojava is 7.0.2 (fork algomaster99/biojava, branch dacapo-invariance); biojava-dacapo/ has build.sh and workload.sh.
+
+on:
+  pull_request:
+    paths:
+      - 'biojava-dacapo/**'
+      - 'classlist/**'
+      - '.github/workflows/biojava-classlist.yml'
+      - '.github/workflows/maven-classlist.yml'
+  workflow_dispatch:
+    inputs:
+      sizes:
+        description: Space-separated workload sizes to time (DaCapo's biojava has small, default and large)
+        default: small default large
+      rounds:
+        description: Timed rounds per configuration in each of the 3 jobs (plus one discarded warm-up round)
+        default: '10'
+
+jobs:
+  biojava:
+    uses: ./.github/workflows/maven-classlist.yml
+    with:
+      name: biojava
+      experiment-dir: biojava-dacapo
+      submodule: biojava-dacapo/biojava
+      modules: biojava-core biojava-aa-prop
+      # Installs the modules aa-prop needs, then records the core and aa-prop tests (structure's need the network).
+      record-command: >-
+        mvn -B -q --no-transfer-progress install -DskipTests -pl biojava-aa-prop -am &&
+        mvn -B -q --no-transfer-progress clean test -P class-list -pl biojava-core,biojava-aa-prop
+      sizes: ${{ inputs.sizes || 'small default large' }}
+      dacapo: biojava
+      # All inputs (largest 244 MB).
+      dacapo-fetch-args: --max-mb 2000
+      rounds: ${{ inputs.rounds || '10' }}
