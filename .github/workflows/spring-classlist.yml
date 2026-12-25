@@ -1,0 +1,40 @@
+name: spring class list
+
+# What the class list of spring-petclinic's own tests gives on DaCapo spring's workload sizes, on stock JDK 25, through
+# the reusable maven-classlist.yml:
+#   none       the JDK's default CDS archive
+#   test-jsa   an archive of the JDK's default classes and the non-JDK classes petclinic's own tests loaded
+# petclinic is 2.7.3 (fork algomaster99/spring-petclinic, branch dacapo-invariance: 89f7b4e + DaCapo's spring.patch);
+# spring-dacapo/ has build.sh, workload.sh and the SpringDirect launcher.
+
+on:
+  pull_request:
+    paths:
+      - 'spring-dacapo/**'
+      - 'classlist/**'
+      - '.github/workflows/spring-classlist.yml'
+      - '.github/workflows/maven-classlist.yml'
+  workflow_dispatch:
+    inputs:
+      sizes:
+        description: Space-separated workload sizes to time (DaCapo's spring has small, default and large)
+        default: small default large
+      rounds:
+        description: Timed rounds per configuration in each of the 3 jobs (plus one discarded warm-up round)
+        default: '10'
+      large-rounds:
+        description: Timed rounds per configuration in each of the 3 jobs for large (16 times the requests of default)
+        default: '2'
+
+jobs:
+  spring:
+    uses: ./.github/workflows/maven-classlist.yml
+    with:
+      name: spring
+      experiment-dir: spring-dacapo
+      submodule: spring-dacapo/petclinic
+      sizes: ${{ inputs.sizes || 'small default large' }}
+      dacapo: spring
+      rounds: ${{ inputs.rounds || '10' }}
+      # A run of large takes minutes: 2 rounds in each of the 3 jobs.
+      size-rounds: large=${{ inputs.large-rounds || '2' }}
