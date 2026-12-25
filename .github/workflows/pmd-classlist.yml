@@ -1,0 +1,48 @@
+name: pmd class list
+
+# What the class list of PMD's own tests gives on DaCapo pmd's workload sizes, on stock JDK 25, through the reusable
+# maven-classlist.yml:
+#   none       the JDK's default CDS archive
+#   test-jsa   an archive of the JDK's default classes and the non-JDK classes PMD's own tests loaded
+# PMD is 6.55.0 (fork algomaster99/pmd, branch dacapo-invariance: pmd_releases/6.55.0 + DaCapo's pmd.patch); pmd-dacapo/
+# has build.sh, workload.sh and the PmdDirect launcher.
+
+on:
+  pull_request:
+    paths:
+      - 'pmd-dacapo/**'
+      - 'classlist/**'
+      - '.github/workflows/pmd-classlist.yml'
+      - '.github/workflows/maven-classlist.yml'
+  workflow_dispatch:
+    inputs:
+      sizes:
+        description: Space-separated workload sizes to time (DaCapo's pmd has small, default and large)
+        default: small default large
+      rounds:
+        description: Timed rounds per configuration in each of the 3 jobs (plus one discarded warm-up round)
+        default: '10'
+      large-rounds:
+        description: Timed rounds per configuration in each of the 3 jobs for large
+        default: '2'
+
+jobs:
+  pmd:
+    uses: ./.github/workflows/maven-classlist.yml
+    with:
+      name: pmd
+      experiment-dir: pmd-dacapo
+      submodule: pmd-dacapo/pmd
+      # The modules with tests among pmd-java and what it depends on.
+      modules: pmd-core pmd-test-schema pmd-test pmd-java
+      # PMD targets release 7, which the javac of JDK 25 rejects; -Djvm runs the test JVMs on 25, one per module.
+      build-java: '17'
+      # verify, not test: pmd-test needs pmd-core's jar with the shaded jaxen.
+      record-command: >-
+        JAVA_HOME=$BUILD_JAVA_HOME mvn -B -q --no-transfer-progress clean verify -P class-list -pl pmd-java -am
+        -Djvm="$JAVA_HOME/bin/java" -Dpmd.skip -Dcpd.skip -Djapicmp.skip -Danimal.sniffer.skip -Dmaven.javadoc.skip
+        -Ddokka.skip -Dmaven.source.skip
+      sizes: ${{ inputs.sizes || 'small default large' }}
+      dacapo: pmd
+      rounds: ${{ inputs.rounds || '10' }}
+      size-rounds: large=${{ inputs.large-rounds || '2' }}
