@@ -6,10 +6,10 @@ Usage: SIZE=small ROUNDS=10 python3 time_workload.py EXPERIMENT_DIR
 EXPERIMENT_DIR/workload.sh args SIZE prints the arguments of one run, one per line (class path, main class, its
 arguments); runs start in EXPERIMENT_DIR. The archive is read from EXPERIMENT_DIR/classlists, created as in
 .github/workflows/maven-classlist.yml:
-  test.jsa  java -Xshare:dump -XX:+AOTClassLinking -XX:SharedClassListFile=$JAVA_HOME/lib/classlist
+  test.jsa  java -Xshare:dump -XX:SharedClassListFile=$JAVA_HOME/lib/classlist
                  -XX:ExtraSharedClassListFile=<the tests' list, merge_classlists.py>
                  -XX:SharedArchiveFile=classlists/test.jsa -cp <workload.sh classpath>
-AOTMode=on fails the run if the archive cannot be used. ONLY: comma-separated config names or globs.
+-Xshare:on fails the run if the archive cannot be used. ONLY: comma-separated config names or globs.
 JVM_FLAGS: extra JVM flags of every run in all configs, e.g. -XX:-BackgroundCompilation.
 JAVA: the java binary (default $JAVA_HOME/bin/java)."""
 import fnmatch
@@ -28,7 +28,7 @@ SIZE = os.environ.get("SIZE", "default")
 ROUNDS = int(os.environ.get("ROUNDS", "30"))
 JVM_FLAGS = os.environ.get("JVM_FLAGS", "").split()
 APP = subprocess.run(["bash", ROOT / "workload.sh", "args", SIZE], capture_output=True, text=True, check=True).stdout.splitlines()
-JSA = lambda name: ["-XX:AOTMode=on", f"-XX:AOTCache={ROOT / 'classlists' / name}"]
+JSA = lambda name: ["-Xshare:on", f"-XX:SharedArchiveFile={ROOT / 'classlists' / name}"]
 ARCHIVES = {"test-jsa": "test.jsa"}
 CONFIGS = {"none": []} | {c: JSA(a) for c, a in ARCHIVES.items()}
 if os.environ.get("ONLY"):

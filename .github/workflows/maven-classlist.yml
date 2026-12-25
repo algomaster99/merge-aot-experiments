@@ -5,7 +5,8 @@ name: Maven class list (reusable)
 #                      publish (merge_classlists.py: no JDK classes, no custom-loader classes)
 #   timing jobs        repeats jobs per size, usually on different machines: build the workload, dump the archive and
 #                      time both configs in fresh JVMs (time_workload.py); the first job of each size also logs where the
-#                      JIT effort goes (diag_workload.py)
+#                      JIT effort goes (diag_workload.py) and which archived classes the size never needs, by package
+#                      (unused_classes.py)
 #   combine job        compare the repeats of each size (combine_repeats.py)
 #   config     class list
 #   none       (the JDK's default CDS archive)
@@ -240,14 +241,14 @@ jobs:
           mkdir -p out
           { lscpu; java -version 2>&1; } | tee out/machine.txt
           java -Xshare:on -version  # fails if this JDK has no usable default archive, which none runs with
-          java -Xshare:dump -XX:+AOTClassLinking -XX:SharedClassListFile="$JAVA_HOME/lib/classlist" \
+          java -Xshare:dump -XX:SharedClassListFile="$JAVA_HOME/lib/classlist" \
             -XX:ExtraSharedClassListFile=classlists/test.classlist -XX:SharedArchiveFile=classlists/test.jsa \
-            -Xlog:aot -cp "$(bash workload.sh classpath)" > out/dump-test.jsa.log || { tail -50 out/dump-test.jsa.log; exit 1; }
-          n() { grep -o "$1 *= *[0-9]*" out/dump-test.jsa.log | tail -1 | grep -o '[0-9]*$'; }
+            -Xlog:aot -Xlog:cds+class=debug:file=out/archived-classes.log:none:filesize=0 \
+            -cp "$(bash workload.sh classpath)" > out/dump-test.jsa.log || { tail -50 out/dump-test.jsa.log; exit 1; }
           { echo "### ${{ inputs.name }} archive ($SIZE, job ${{ matrix.repeat }})"
-            echo "| MB | default archive MB | classes skipped, not on the class path | platform-loader classes | app-loader classes |"
+            echo "| MB | default archive MB | classes skipped, not on the class path | old classes rejected | app classes archived |"
             echo "|---|---|---|---|---|"
-            echo "| $(($(stat -c %s classlists/test.jsa) / 1000000)) | $(($(stat -c %s "$JAVA_HOME/lib/server/classes.jsa") / 1000000)) | $(grep -c 'Preload Warning: Cannot find' out/dump-test.jsa.log || true) | $(n 'Platform loader initiated classes') | $(n 'App      loader initiated classes') |"
+            echo "| $(($(stat -c %s classlists/test.jsa) / 1000000)) | $(($(stat -c %s "$JAVA_HOME/lib/server/classes.jsa") / 1000000)) | $(grep -c 'Preload Warning: Cannot find' out/dump-test.jsa.log || true) | $(grep -c 'Old class has been linked' out/dump-test.jsa.log || true) | $(grep ' app ' out/archived-classes.log | grep -vc ' hidden' || true) |"
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Time ${{ matrix.size }}
@@ -276,6 +277,11 @@ jobs:
           for kv in $SIZE_ROUNDS; do if [ "${kv%%=*}" = "$SIZE" ]; then REPS=1; fi; done
           python3 classlist/diag_workload.py "$EXP" $CONFIGS | tee "$EXP/out/diag-$SIZE.log"
           { echo "### ${{ inputs.name }} $SIZE diagnostics"; echo '```'; cat "$EXP/out/diag-$SIZE.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      # After the timing, as it runs the workload once more.
+      - name: Find archived classes ${{ matrix.size }} never needs
+        if: matrix.repeat == 1
+        run: python3 classlist/unused_classes.py "$EXP"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -306,6 +312,7 @@ jobs:
           set -o pipefail
           python3 -m pip install --quiet scipy
           python3 classlist/combine_repeats.py "${{ inputs.name }}" repeats | tee repeats.md
+          for f in repeats/*/out/unused-*.md; do if [ -f "$f" ]; then { echo; cat "$f"; } | tee -a repeats.md; fi; done
           cat repeats.md >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

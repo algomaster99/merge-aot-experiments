@@ -2,7 +2,7 @@
 time, compile time and methods per tier (-XX:+CITime), and uncommon traps by reason
 (-Xlog:deoptimization=debug). Each config runs REPS times; the table shows medians.
 C2LOG=1 also logs each C2 compile (-XX:+LogCompilation, ~30% slower runs; JFR would load jdk.jfr, which the
-AOT cache rejects): mean time and inlined bytes per C2 compile, and per-method C2 time against the first config.
+archive rejects): mean time and inlined bytes per C2 compile, and per-method C2 time against the first config.
 Usage: SIZE=default C2LOG=1 python3 diag_workload.py EXPERIMENT_DIR none test-jsa
 EXPERIMENT_DIR/workload.sh args SIZE gives the run's arguments and JVM_FLAGS extra JVM flags, as for time_workload.py."""
 import os
@@ -40,8 +40,8 @@ DECIMALS = {"wall": 2, "cpu": 2, "C1 s": 2, "C2 s": 2, "C2 ms/std": 1, "C2 ms/os
 
 
 def archive(config):
-    """The AOTCache flags of a time_workload.py config."""
-    return [] if config == "none" else ["-XX:AOTMode=on", f"-XX:AOTCache={ROOT / 'classlists' / JSAS[config]}"]
+    """The archive flags of a time_workload.py config."""
+    return [] if config == "none" else ["-Xshare:on", f"-XX:SharedArchiveFile={ROOT / 'classlists' / JSAS[config]}"]
 
 
 def c2_compiles(log):
