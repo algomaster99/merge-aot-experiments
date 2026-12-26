@@ -1,0 +1,46 @@
+name: jython class list
+
+# What the class list of Jython's own tests gives on DaCapo jython's workload sizes, on stock JDK 25, through the
+# reusable maven-classlist.yml:
+#   none       the JDK's default CDS archive
+#   test-jsa   an archive of the JDK's default classes and the non-JDK classes Jython's own tests loaded
+# Jython is 2.7.3 with DaCapo's patch (fork algomaster99/jython, branch dacapo-invariance); jython-dacapo/ has build.sh,
+# record-tests.sh, workload.sh and the JythonDirect launcher.
+
+on:
+  pull_request:
+    paths:
+      - 'jython-dacapo/**'
+      - 'classlist/**'
+      - '.github/workflows/jython-classlist.yml'
+      - '.github/workflows/maven-classlist.yml'
+  workflow_dispatch:
+    inputs:
+      sizes:
+        description: Space-separated workload sizes to time (DaCapo's jython has small, default and large)
+        default: small default large
+      rounds:
+        description: Timed rounds per configuration in each of the 3 jobs (plus one discarded warm-up round)
+        default: '10'
+      large-rounds:
+        description: Timed rounds per configuration in each of the 3 jobs for large (32 times the work of default)
+        default: '2'
+
+jobs:
+  jython:
+    uses: ./.github/workflows/maven-classlist.yml
+    with:
+      name: jython
+      experiment-dir: jython-dacapo
+      submodule: jython-dacapo/jython
+      # One list per test JVM.
+      modules: build/classlists
+      list-path: '*.classlist'
+      # Jython is built with JDK 8, its target; the test JVMs run on JDK 25.
+      build-java: '8'
+      record-command: bash ../record-tests.sh
+      sizes: ${{ inputs.sizes || 'small default large' }}
+      dacapo: jython
+      rounds: ${{ inputs.rounds || '10' }}
+      # A run of large takes many minutes: 2 rounds in each of the 3 jobs.
+      size-rounds: large=${{ inputs.large-rounds || '2' }}
