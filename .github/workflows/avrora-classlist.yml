@@ -1,0 +1,44 @@
+name: avrora class list
+
+# What the class list of avrora's own tests gives on DaCapo avrora's workload sizes, on stock JDK 25, through the reusable
+# maven-classlist.yml:
+#   none       the JDK's default CDS archive
+#   test-jsa   an archive of the JDK's default classes and the non-JDK classes avrora's own tests loaded
+# avrora is DaCapo's version (fork algomaster99/avrora, branch dacapo-invariance: 33d/avrora 2d3eb25 + DaCapo's
+# avrora.patch). Included as a case of low test coverage: its tests cover 31% of the methods the JVM profiles in the
+# default workload. avrora-dacapo/ has build.sh, record-tests.sh, workload.sh and the AvroraDirect launcher.
+
+on:
+  pull_request:
+    paths:
+      - 'avrora-dacapo/**'
+      - 'classlist/**'
+      - '.github/workflows/avrora-classlist.yml'
+      - '.github/workflows/maven-classlist.yml'
+  workflow_dispatch:
+    inputs:
+      sizes:
+        description: Space-separated workload sizes to time (DaCapo's avrora has small, default and large)
+        default: small default large
+      rounds:
+        description: Timed rounds per configuration in each of the 3 jobs (plus one discarded warm-up round)
+        default: '10'
+      large-rounds:
+        description: Timed rounds per configuration in each of the 3 jobs for large
+        default: '2'
+
+jobs:
+  avrora:
+    uses: ./.github/workflows/maven-classlist.yml
+    with:
+      name: avrora
+      experiment-dir: avrora-dacapo
+      submodule: avrora-dacapo/avrora
+      # One list per test suite.
+      modules: classlists
+      list-path: '*.classlist'
+      record-command: bash ../record-tests.sh
+      sizes: ${{ inputs.sizes || 'small default large' }}
+      dacapo: avrora
+      rounds: ${{ inputs.rounds || '10' }}
+      size-rounds: large=${{ inputs.large-rounds || '2' }}
