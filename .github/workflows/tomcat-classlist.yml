@@ -1,0 +1,45 @@
+name: tomcat class list
+
+# What the class list of Tomcat's own tests gives on DaCapo tomcat's workload sizes, on stock JDK 25, through the
+# reusable maven-classlist.yml:
+#   none       the JDK's default CDS archive
+#   test-jsa   an archive of the JDK's default classes and the non-JDK classes Tomcat's own tests loaded
+# Tomcat is 10.1.11 (fork algomaster99/tomcat, branch dacapo-invariance: 10.1.11 + DaCapo's tomcat.patch). The tests run
+# with the NIO connector only, the one the workload uses. tomcat-dacapo/ has build.sh, record-tests.sh, workload.sh and
+# the TomcatDirect launcher.
+
+on:
+  pull_request:
+    paths:
+      - 'tomcat-dacapo/**'
+      - 'classlist/**'
+      - '.github/workflows/tomcat-classlist.yml'
+      - '.github/workflows/maven-classlist.yml'
+  workflow_dispatch:
+    inputs:
+      sizes:
+        description: Space-separated workload sizes to time (DaCapo's tomcat has small, default and large)
+        default: small default large
+      rounds:
+        description: Timed rounds per configuration in each of the 3 jobs (plus one discarded warm-up round)
+        default: '10'
+      large-rounds:
+        description: Timed rounds per configuration in each of the 3 jobs for large (10 times the requests of default)
+        default: '2'
+
+jobs:
+  tomcat:
+    uses: ./.github/workflows/maven-classlist.yml
+    with:
+      name: tomcat
+      experiment-dir: tomcat-dacapo
+      submodule: tomcat-dacapo/tomcat
+      # One list per test class, as Ant forks a JVM for each.
+      modules: output/classlists
+      list-path: '*.classlist'
+      record-command: bash ../record-tests.sh
+      sizes: ${{ inputs.sizes || 'small default large' }}
+      dacapo: tomcat
+      rounds: ${{ inputs.rounds || '10' }}
+      # A run of large takes minutes: 2 rounds in each of the 3 jobs.
+      size-rounds: large=${{ inputs.large-rounds || '2' }}
