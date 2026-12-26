@@ -1,0 +1,46 @@
+name: graphchi class list
+
+# What the class list of GraphChi's own tests gives on DaCapo graphchi's workload sizes, on stock JDK 25, through the reusable
+# maven-classlist.yml:
+#   none       the JDK's default CDS archive
+#   test-jsa   an archive of the JDK's default classes and the non-JDK classes GraphChi's own tests loaded
+# GraphChi is 0.2.2 (fork algomaster99/graphchi-java, branch dacapo-invariance: e5136d5 + DaCapo's graphchi.patch).
+# Included as a case of low test coverage: its tests cover 38% of the methods the JVM profiles in the default workload.
+# graphchi-dacapo/ has build.sh, workload.sh and the GraphChiDirect launcher.
+
+on:
+  pull_request:
+    paths:
+      - 'graphchi-dacapo/**'
+      - 'classlist/**'
+      - '.github/workflows/graphchi-classlist.yml'
+      - '.github/workflows/maven-classlist.yml'
+  workflow_dispatch:
+    inputs:
+      sizes:
+        description: Space-separated workload sizes to time (DaCapo's graphchi has small, default and large)
+        default: small default large
+      rounds:
+        description: Timed rounds per configuration in each of the 3 jobs (plus one discarded warm-up round)
+        default: '10'
+      large-rounds:
+        description: Timed rounds per configuration in each of the 3 jobs for large
+        default: '2'
+
+jobs:
+  graphchi:
+    uses: ./.github/workflows/maven-classlist.yml
+    with:
+      name: graphchi
+      experiment-dir: graphchi-dacapo
+      submodule: graphchi-dacapo/graphchi
+      # GraphChi targets Java 6, which needs JDK 8; -Djvm runs the test JVM on 25.
+      build-java: '8'
+      record-command: >-
+        JAVA_HOME=$BUILD_JAVA_HOME mvn -B -q --no-transfer-progress clean test -P class-list -Djvm="$JAVA_HOME/bin/java"
+      sizes: ${{ inputs.sizes || 'small default large' }}
+      dacapo: graphchi
+      # Inputs no size uses.
+      dacapo-fetch-args: --exclude dat/graphchi/netflix_mm_10M*
+      rounds: ${{ inputs.rounds || '10' }}
+      size-rounds: large=${{ inputs.large-rounds || '2' }}
