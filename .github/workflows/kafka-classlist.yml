@@ -1,0 +1,48 @@
+name: kafka class list
+
+# What the class list of Kafka's own tests gives on DaCapo kafka's workload sizes, on stock JDK 25, through the reusable
+# maven-classlist.yml:
+#   none       the JDK's default CDS archive
+#   test-jsa   an archive of the JDK's default classes and the non-JDK classes Kafka's own tests loaded
+# Kafka is 3.3.1 (fork algomaster99/kafka, branch dacapo-invariance: tag 3.3.1 + DaCapo's kafka.patch); kafka-dacapo/
+# has build.sh, workload.sh and the KafkaDirect launcher.
+# The list comes from a SUBSET of Kafka's tests, as the full suite needs far more than the 6 h of a job. It is chosen by
+# the area of code the workload runs: producer, records, plaintext network, requests, admin client, broker log and
+# produce path (no log cleaner), socket server, ZooKeeper client, topic command, Trogdor. It is the subset that
+# kafka-invariance.yml records.
+
+on:
+  pull_request:
+    paths:
+      - 'kafka-dacapo/**'
+      - 'classlist/**'
+      - '.github/workflows/kafka-classlist.yml'
+      - '.github/workflows/maven-classlist.yml'
+  workflow_dispatch:
+    inputs:
+      sizes:
+        description: Space-separated workload sizes to time (DaCapo's kafka has small, default and large)
+        default: small default large
+      rounds:
+        description: Timed rounds per configuration in each of the 3 jobs (plus one discarded warm-up round)
+        default: '10'
+      large-rounds:
+        description: Timed rounds per configuration in each of the 3 jobs for large (10 times the messages of default)
+        default: '2'
+
+jobs:
+  kafka:
+    uses: ./.github/workflows/maven-classlist.yml
+    with:
+      name: kafka
+      experiment-dir: kafka-dacapo
+      submodule: kafka-dacapo/kafka
+      modules: clients core trogdor server-common
+      list-path: build/test.classlist
+      # Gradle 7.4.2 cannot run on JDK 25; -Pclass.list runs the test JVMs on it, one per module.
+      build-java: '17'
+      record-command: bash ../record-tests.sh
+      sizes: ${{ inputs.sizes || 'small default large' }}
+      dacapo: kafka
+      rounds: ${{ inputs.rounds || '10' }}
+      size-rounds: large=${{ inputs.large-rounds || '2' }}
