@@ -1,0 +1,45 @@
+name: eclipse class list
+
+# What the class list of Eclipse JDT core's own tests gives on DaCapo eclipse's workload sizes, on stock JDK 25, through
+# the reusable maven-classlist.yml:
+#   none       the JDK's default CDS archive
+#   test-jsa   an archive of the JDK's default classes and the non-JDK classes JDT core's own tests loaded
+# JDT core is 4.27 (fork algomaster99/eclipse.jdt.core, branch dacapo-invariance: R4_27 + a plain Maven build). The test
+# bundles and the rest of Eclipse are the prebuilt 4.27 release. eclipse-dacapo/ has build.sh, record-tests.sh,
+# workload.sh and the launchers, which load the bundles' classes from the application class path.
+
+on:
+  pull_request:
+    paths:
+      - 'eclipse-dacapo/**'
+      - 'classlist/**'
+      - '.github/workflows/eclipse-classlist.yml'
+      - '.github/workflows/maven-classlist.yml'
+  workflow_dispatch:
+    inputs:
+      sizes:
+        description: Space-separated workload sizes to time (DaCapo's eclipse has small, default and large)
+        default: small default large
+      rounds:
+        description: Timed rounds per configuration in each of the 3 jobs (plus one discarded warm-up round)
+        default: '10'
+      large-rounds:
+        description: Timed rounds per configuration in each of the 3 jobs for large
+        default: '2'
+
+jobs:
+  eclipse:
+    uses: ./.github/workflows/maven-classlist.yml
+    with:
+      name: eclipse
+      experiment-dir: eclipse-dacapo
+      submodule: eclipse-dacapo/eclipse.jdt.core
+      # One list per test suite.
+      modules: jdk25/target
+      list-path: '*.classlist'
+      record-command: bash ../record-tests.sh
+      sizes: ${{ inputs.sizes || 'small default large' }}
+      dacapo: eclipse
+      rounds: ${{ inputs.rounds || '10' }}
+      # A run of large takes minutes: 2 rounds in each of the 3 jobs.
+      size-rounds: large=${{ inputs.large-rounds || '2' }}
